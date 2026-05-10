@@ -1809,7 +1809,9 @@ impl eframe::App for App {
                         }
 
                         ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let mut button = ui.button("Install selected mods");
+                            let mut button = ui
+                                .button("Install/Apply mods")
+                                .on_hover_text("Builds mod pak based on active mods in this profile");
                             if self.state.config.drg_pak_path.is_none() {
                                 button = button.on_disabled_hover_text(
                                     "DRG install not found. Configure it in the settings menu.",
@@ -1847,7 +1849,9 @@ impl eframe::App for App {
                         });
 
                         ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let mut button = ui.button("Remove all mods (clean game)");
+                            let mut button = ui
+                                .button("Uninstall mods (clean game)")
+                                .on_hover_text("Removes all mods from game (does not remove mods from this profile)");
                             if self.state.config.drg_pak_path.is_none() {
                                 button = button.on_disabled_hover_text(
                                     "DRG install not found. Configure it in the settings menu.",
@@ -2036,30 +2040,45 @@ impl eframe::App for App {
             let profile = self.state.mod_data.active_profile.clone();
 
             ui.horizontal(|ui| {
-                ui.label("Sort by: ");
-
                 let (mut sort_category, mut is_ascending) = self
                     .get_sorting_config()
                     .map(|c| (Some(c.sort_category), c.is_ascending))
                     .unwrap_or_default();
 
-                let mut clicked = ui.radio_value(&mut sort_category, None, "Manual").clicked();
-                for category in SortBy::iter() {
-                    let mut radio_label = category.as_str().to_owned();
-                    if sort_category == Some(category) {
-                        radio_label.push_str(if is_ascending { " ⏶" } else { " ⏷" });
-                    }
-                    let resp = ui.radio_value(&mut sort_category, Some(category), radio_label);
-                    if resp.clicked() {
-                        clicked = true;
-                        if resp.changed() {
-                            is_ascending = true;
-                        } else {
-                            is_ascending = !is_ascending;
+                let prev_category = sort_category;
+                let prev_ascending = is_ascending;
+
+                ui.label("Sort by:");
+                egui::ComboBox::from_id_salt("sort-by")
+                    .selected_text(
+                        sort_category.map(|c| c.as_str()).unwrap_or("Manual"),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut sort_category, None, "Manual");
+                        for category in SortBy::iter() {
+                            ui.selectable_value(
+                                &mut sort_category,
+                                Some(category),
+                                category.as_str(),
+                            );
                         }
-                    };
+                    });
+
+                if sort_category != prev_category {
+                    is_ascending = true;
                 }
-                if clicked {
+
+                ui.label("Order:");
+                ui.add_enabled_ui(sort_category.is_some(), |ui| {
+                    egui::ComboBox::from_id_salt("sort-order")
+                        .selected_text(if is_ascending { "Ascending" } else { "Descending" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut is_ascending, true, "Ascending");
+                            ui.selectable_value(&mut is_ascending, false, "Descending");
+                        });
+                });
+
+                if sort_category != prev_category || is_ascending != prev_ascending {
                     self.update_sorting_config(sort_category, is_ascending);
                 }
 
