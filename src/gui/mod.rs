@@ -778,7 +778,12 @@ impl App {
             }
             if let Some(idx) = ctx.confirm_remove {
                 let name = profile.mods.get(idx).map(|m| match m {
-                    ModOrGroup::Individual(mc) => mc.spec.url.clone(),
+                    ModOrGroup::Individual(mc) => self
+                        .state
+                        .store
+                        .get_mod_info(&mc.spec)
+                        .map(|i| i.name.clone())
+                        .unwrap_or_else(|| mc.spec.url.clone()),
                     ModOrGroup::Group { group_name, .. } => group_name.clone(),
                 });
                 if let Some(name) = name {
@@ -1804,7 +1809,7 @@ impl eframe::App for App {
                         }
 
                         ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let mut button = ui.button("Install mods");
+                            let mut button = ui.button("Install selected mods");
                             if self.state.config.drg_pak_path.is_none() {
                                 button = button.on_disabled_hover_text(
                                     "DRG install not found. Configure it in the settings menu.",
@@ -1842,7 +1847,7 @@ impl eframe::App for App {
                         });
 
                         ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let mut button = ui.button("Uninstall mods");
+                            let mut button = ui.button("Remove all mods (clean game)");
                             if self.state.config.drg_pak_path.is_none() {
                                 button = button.on_disabled_hover_text(
                                     "DRG install not found. Configure it in the settings menu.",
@@ -1881,7 +1886,7 @@ impl eframe::App for App {
                         });
 
                         if ui
-                            .button("Update cache")
+                            .button("Check for updates")
                             .on_hover_text(
                                 "Checks for updates for all mods and updates local cache",
                             )
@@ -1905,7 +1910,7 @@ impl eframe::App for App {
                     ui.spinner();
                 }
                 if ui
-                    .button("Lint mods")
+                    .button("Mod report...")
                     .on_hover_text("Lint mods in the current profile")
                     .clicked()
                 {
