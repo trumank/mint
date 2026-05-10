@@ -160,6 +160,7 @@ pub struct App {
     self_update_rid: Option<MessageHandle<SelfUpdateProgress>>,
     original_exe_path: Option<PathBuf>,
     problematic_mod_id: Option<u32>,
+    confirm_remove: Option<usize>,
 }
 
 #[derive(Default)]
@@ -252,6 +253,7 @@ impl App {
             self_update_rid: None,
             original_exe_path: None,
             problematic_mod_id: None,
+            confirm_remove: None,
         })
     }
 
@@ -266,12 +268,14 @@ impl App {
             needs_save: bool,
             scroll_to_match: bool,
             btn_remove: Option<usize>,
+            confirm_remove: Option<usize>,
             add_deps: Option<Vec<ModSpecification>>,
         }
         let mut ctx = Ctx {
             needs_save: false,
             scroll_to_match: self.scroll_to_match,
             btn_remove: None,
+            confirm_remove: self.confirm_remove,
             add_deps: None,
         };
 
@@ -682,7 +686,7 @@ impl App {
                             .on_hover_text_at_pointer("Delete mod")
                             .clicked()
                         {
-                            ctx.btn_remove = Some(row_index);
+                            ctx.confirm_remove = Some(row_index);
                         };
                     });
 
@@ -772,6 +776,47 @@ impl App {
                     ctx.needs_save = true;
                 }
             }
+            if let Some(idx) = ctx.confirm_remove {
+                let name = profile.mods.get(idx).map(|m| match m {
+                    ModOrGroup::Individual(mc) => mc.spec.url.clone(),
+                    ModOrGroup::Group { group_name, .. } => group_name.clone(),
+                });
+                if let Some(name) = name {
+                    let mut do_delete = false;
+                    let mut do_cancel = false;
+                    let mut open = true;
+                    egui::Window::new("Delete mod?")
+                        .collapsible(false)
+                        .resizable(false)
+                        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui| {
+                            ui.label(format!("Remove \"{name}\" from profile?"));
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.visuals_mut().widgets.hovered.weak_bg_fill =
+                                    colors::DARK_RED;
+                                ui.visuals_mut().widgets.active.weak_bg_fill =
+                                    colors::DARKER_RED;
+                                if ui.button("Delete").clicked() {
+                                    do_delete = true;
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    do_cancel = true;
+                                }
+                            });
+                        });
+                    if do_delete {
+                        ctx.btn_remove = Some(idx);
+                        ctx.confirm_remove = None;
+                    } else if do_cancel || !open {
+                        ctx.confirm_remove = None;
+                    }
+                } else {
+                    ctx.confirm_remove = None;
+                }
+            }
+
             if let Some(remove) = ctx.btn_remove {
                 profile.mods.remove(remove);
                 ctx.needs_save = true;
@@ -791,6 +836,7 @@ impl App {
             self.problematic_mod_id = None;
         }
 
+        self.confirm_remove = ctx.confirm_remove;
         self.scroll_to_match = ctx.scroll_to_match;
 
         if ctx.needs_save {
