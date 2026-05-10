@@ -105,14 +105,44 @@ where
         ui.scope(|ui| {
             ui.visuals_mut().widgets.hovered.weak_bg_fill = colors::DARK_RED;
             ui.visuals_mut().widgets.active.weak_bg_fill = colors::DARKER_RED;
-            if ui
+            let response = ui
                 .button(" 🗑 ")
-                .on_hover_text_at_pointer(format!("Delete {name}"))
-                .clicked()
-            {
-                entries.remove_selected();
-                *modified = true;
+                .on_hover_text_at_pointer(format!("Delete {name}"));
+            let popup_id = ui.make_persistent_id(format!("delete-confirm-{name}"));
+            if response.clicked() {
+                ui.memory_mut(|mem| mem.open_popup(popup_id));
             }
+            custom_popup_above_or_below_widget(
+                ui,
+                popup_id,
+                &response,
+                egui::AboveOrBelow::Below,
+                |ui| {
+                    ui.set_min_width(150.0);
+                    ui.vertical(|ui| {
+                        ui.label(format!(
+                            "Delete \"{}\"?",
+                            entries.selected_name()
+                        ));
+                        ui.horizontal(|ui| {
+                            if ui.button("Cancel").clicked() {
+                                ui.memory_mut(|mem| mem.close_popup());
+                            }
+                            ui.scope(|ui| {
+                                ui.visuals_mut().widgets.hovered.weak_bg_fill =
+                                    colors::DARK_RED;
+                                ui.visuals_mut().widgets.active.weak_bg_fill =
+                                    colors::DARKER_RED;
+                                if ui.button("Delete").clicked() {
+                                    entries.remove_selected();
+                                    *modified = true;
+                                    ui.memory_mut(|mem| mem.close_popup());
+                                }
+                            });
+                        });
+                    });
+                },
+            );
         });
     });
 }
