@@ -9,12 +9,39 @@ pub(in crate::gui) struct BitfixMenu {
     pub(in crate::gui) input: String,
     /// Tracks the target through the final native drop frame.
     drop_hovered: bool,
+    discovery_done: bool,
     // Keep a snapshot so the confirmation cannot delete a DLL silently changed in the meantime.
     pub(in crate::gui) pending_conflict: Option<(PathBuf, Vec<u8>)>,
 }
 
 pub(in crate::gui) fn is_lua_spec(spec: &ModSpecification) -> bool {
     crate::bitfix::is_patch_spec(spec)
+}
+
+/// Display the original script filename, regardless of source storage or URL.
+fn script_display_name(source: &str) -> &str {
+    let path = if source.contains("://") {
+        source.split(['?', '#']).next().unwrap_or(source)
+    } else {
+        source
+    };
+    path.rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(source)
+}
+
+/// Strip Windows verbatim prefixes for display only; never change the stored path.
+fn script_display_path(source: &str) -> String {
+    if let Some(path) = source.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{path}")
+    } else if let Some(path) = source.strip_prefix(r"\\?\")
+        && path.as_bytes().get(1) == Some(&b':')
+    {
+        path.to_owned()
+    } else {
+        source.to_owned()
+    }
 }
 
 pub(in crate::gui) fn toolbar_button(ui: &mut Ui) -> bool {
@@ -131,6 +158,7 @@ impl App {
 
     pub(in crate::gui) fn show_bitfix_menu(&mut self, ctx: &egui::Context) {
         if !self.bitfix_menu.open {
+            self.bitfix_menu.discovery_done = false;
             return;
         }
         let mut open = self.bitfix_menu.open;
@@ -143,7 +171,38 @@ impl App {
                     ui.label("Enable Bitfix in Settings to use this feature.");
                 });
             self.bitfix_menu.open = open;
+            if !open {
+                self.bitfix_menu.discovery_done = false;
+            }
             return;
+        }
+        if !self.bitfix_menu.discovery_done {
+            self.bitfix_menu.discovery_done = true;
+            if self.install_state.integrate_rid.is_some()
+                || self.install_state.update_rid.is_some()
+                || self.resolve_state.resolve_mod_rid.is_some()
+            {
+                self.status_state.last_action = Some(LastAction::failure(
+                    "Reopen Bitfix after the current operation to discover existing scripts."
+                        .into(),
+                ));
+            } else {
+                match crate::bitfix::import_existing(&mut self.state) {
+                    Ok(result) if !result.conflicts.is_empty() => {
+                        self.status_state.last_action = Some(LastAction::failure(format!(
+                            "Imported {} Bitfix script(s). Conflicting script names: {}",
+                            result.added,
+                            result.conflicts.join(", "),
+                        )));
+                    }
+                    Ok(_) => (),
+                    Err(error) => {
+                        self.status_state.last_action = Some(LastAction::failure(format!(
+                            "Unable to discover existing Bitfix scripts: {error}"
+                        )));
+                    }
+                }
+            }
         }
         let mut add = false;
         let mut install = false;
@@ -193,9 +252,19 @@ impl App {
                 let mut removed = Vec::new();
                 for (index, mc) in self.state.mod_data.bitfix_scripts.iter_mut().enumerate() {
                     ui.horizontal(|ui| {
-                        if ui.checkbox(&mut mc.enabled, "").changed() { changed = true; }
-                        ui.label(&mc.spec.url);
-                        if ui.button("Remove").clicked() { removed.push(index); }
+                        if ui.add(toggle_switch(&mut mc.enabled))
+                            .on_hover_text("Enable or disable this Bitfix script")
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Remove").clicked() { removed.push(index); }
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(script_display_name(&mc.spec.url)).truncate())
+                                    .on_hover_text(script_display_path(&mc.spec.url));
+                            });
+                        });
                     });
                 }
                 for index in removed.into_iter().rev() {
@@ -209,6 +278,9 @@ impl App {
                 ui.small("Changes apply to every profile. Click Install mods and Bitfix to update DRG. Close DRG first.");
             });
         self.bitfix_menu.open = open;
+        if !open {
+            self.bitfix_menu.discovery_done = false;
+        }
         if changed && let Err(error) = self.state.mod_data.save() {
             *self.state.mod_data.deref_mut().deref_mut() = before;
             self.status_state.last_action = Some(LastAction::failure(format!(
@@ -332,6 +404,39 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitfix_display_names_keep_only_original_filename() {
+        for (source, expected) in [
+            (
+                r"\\?\C:\mint\data\bitfix-scripts\abc\test_discovery.lua",
+                "test_discovery.lua",
+            ),
+            (r"C:\mods\fix.lua", "fix.lua"),
+            (r"\\server\share\fix.lua", "fix.lua"),
+            ("/home/user/mint/data/bitfix-scripts/abc/fix.LUA", "fix.LUA"),
+            ("https://example.com/fix.lua?download=1#fragment", "fix.lua"),
+            ("fix.lua", "fix.lua"),
+        ] {
+            assert_eq!(script_display_name(source), expected);
+        }
+    }
+
+    #[test]
+    fn bitfix_display_paths_remove_only_windows_verbatim_prefixes() {
+        for (source, expected) in [
+            (r"\\?\C:\mods\fix.lua", r"C:\mods\fix.lua"),
+            (r"\\?\UNC\server\share\fix.lua", r"\\server\share\fix.lua"),
+            (r"C:\mods\fix.lua", r"C:\mods\fix.lua"),
+            ("/home/user/fix.lua", "/home/user/fix.lua"),
+            (
+                "https://example.com/fix.lua?download=1",
+                "https://example.com/fix.lua?download=1",
+            ),
+        ] {
+            assert_eq!(script_display_path(source), expected);
+        }
+    }
 
     #[test]
     fn dropped_lua_files_validate_as_one_batch() {

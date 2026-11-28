@@ -13,9 +13,11 @@
 
 use crate::providers::{ModInfo, ModSpecification};
 
+mod discovery;
 mod proxy;
 mod sync;
 
+pub(crate) use discovery::import_existing;
 pub use proxy::conflicting_proxy;
 pub use sync::{disable, sync};
 
