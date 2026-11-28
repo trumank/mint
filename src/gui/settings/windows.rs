@@ -106,21 +106,8 @@ impl App {
         let mut auto_save_local_folder: Option<(String, bool)> = None;
         let mut rescan_folder = false;
         let mut consolidate = false;
-        let can_consolidate = self.consolidation.is_none()
-            && !self.needs_restart
-            && self.install_state.integrate_rid.is_none()
-            && self.install_state.update_rid.is_none()
-            && self.install_state.pak_fix_scan.is_none()
-            && self.lint_state.lint_rid.is_none()
-            && self.resolve_state.resolve_mod_rid.is_none()
-            && self.resolve_state.pending_replacement_addition.is_none()
-            && self.pending_group_files == 0
-            && self.pending_group_mod_removal.is_none()
-            && self.update_state.self_update_rid.is_none()
-            && self
-                .window_provider_parameters
-                .as_ref()
-                .is_none_or(|window| window.check_rid.is_none());
+        let can_consolidate = super::consolidation::can_start(self);
+        let moving = self.consolidation.is_some();
         if let Some(window) = &mut self.settings_window {
             let mut open = true;
             let mut try_save = false;
@@ -128,6 +115,7 @@ impl App {
                 .open(&mut open)
                 .resizable(false)
                 .show(ctx, |ui| {
+                    if moving { ui.disable(); }
                     egui::Grid::new("grid").num_columns(2).striped(true).show(ui, |ui| {
                         ui.label("DRG pak").on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
                         ui.horizontal(|ui| {
@@ -181,7 +169,7 @@ impl App {
                         });
                         ui.end_row();
                         ui.label("Application data location:");
-                        let restart_available = self.install_state.integrate_rid.is_none()
+                        let restart_available = !moving && self.install_state.integrate_rid.is_none()
                             && self.install_state.update_rid.is_none()
                             && self.lint_state.lint_rid.is_none()
                             && self.resolve_state.resolve_mod_rid.is_none()
@@ -407,7 +395,7 @@ impl App {
                     });
 
                 });
-            if try_save {
+            if try_save && !moving {
                 let folder_text = window.local_mod_folder.trim();
                 let folder_result: std::io::Result<Option<PathBuf>> = if folder_text.is_empty() {
                     Ok(None)
@@ -434,13 +422,13 @@ impl App {
                     }
                 }
             }
-            if !open {
+            if !open && !moving {
                 self.settings_window = None;
             }
         }
         // Folder selection is independent of the DRG pak Save button.
         // Save immediately for valid paths (or clearing the field), and on Browse.
-        if let Some((folder, committed)) = auto_save_local_folder {
+        if !moving && let Some((folder, committed)) = auto_save_local_folder {
             if folder.trim().is_empty() || PathBuf::from(folder.trim()).is_dir() {
                 match folder_import::save_folder_setting(&mut self.state, &folder) {
                     Ok(changed) => {

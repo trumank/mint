@@ -4,6 +4,7 @@ use crate::state::local_consolidation::{self as relocation, Journal, Plan};
 use std::sync::mpsc::{self as channel, Receiver as WorkerReceiver, TryRecvError};
 
 pub(in crate::gui) enum Consolidation {
+    Recovering(WorkerReceiver<Result<relocation::FinishOutcome, String>>),
     Scanning(WorkerReceiver<Result<Plan, String>>),
     Preview(Plan),
     Copying {
@@ -11,7 +12,7 @@ pub(in crate::gui) enum Consolidation {
         done: usize,
         total: usize,
     },
-    Cleaning(WorkerReceiver<Result<String, String>>),
+    Cleaning(WorkerReceiver<Result<relocation::FinishOutcome, String>>),
     Result {
         message: String,
         success: bool,
@@ -23,22 +24,90 @@ pub(in crate::gui) enum CopyEvent {
     Finished(Result<Journal, String>),
 }
 
+pub(in crate::gui) fn can_start(app: &App) -> bool {
+    app.consolidation.is_none()
+        && !app.needs_restart
+        && !app.pak_fix_downloading()
+        && app.install_state.integrate_rid.is_none()
+        && app.install_state.update_rid.is_none()
+        && app.install_state.pak_fix_scan.is_none()
+        && app.lint_state.lint_rid.is_none()
+        && app.resolve_state.resolve_mod_rid.is_none()
+        && app.resolve_state.pending_replacement_addition.is_none()
+        && app.pending_group_files == 0
+        && app.pending_group_mod_removal.is_none()
+        && app.update_state.self_update_rid.is_none()
+        && app
+            .window_provider_parameters
+            .as_ref()
+            .is_none_or(|window| window.check_rid.is_none())
+}
+
+pub(in crate::gui) fn startup_recovery(
+    state: &State,
+    ctx: &egui::Context,
+) -> Option<Consolidation> {
+    if !relocation::journal_pending(&state.dirs.config_dir) {
+        return None;
+    }
+    let data: ModData = (**state.mod_data).clone();
+    let config_dir = state.dirs.config_dir.clone();
+    let cache_dir = state.dirs.cache_dir.clone();
+    let (tx, rx) = channel::channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let result = relocation::recover(&data, &config_dir, &cache_dir);
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+    Some(Consolidation::Recovering(rx))
+}
+
 pub(in crate::gui) fn start(app: &mut App, ctx: &egui::Context) {
+    if !can_start(app) {
+        return;
+    }
+    if crate::appdata_location::enabled() {
+        match crate::appdata_location::load() {
+            Ok(location) if location.recovering() || location.pending_destination().is_some() => {
+                app.consolidation = Some(failure(
+                    "Finish or cancel the pending application data move first.".into(),
+                ));
+                return;
+            }
+            Err(error) => {
+                app.consolidation = Some(failure(format!(
+                    "Could not check application data relocation: {error}"
+                )));
+                return;
+            }
+            _ => {}
+        }
+    }
+    egui::DragAndDrop::clear_payload(ctx);
+    if relocation::journal_pending(&app.state.dirs.config_dir) {
+        // Recovery must not reason from an unsaved reference snapshot.
+        if let Err(error) = app.state.mod_data.save() {
+            app.consolidation = Some(failure(format!(
+                "Could not save current paths before recovery: {error}"
+            )));
+        } else {
+            app.consolidation = startup_recovery(&app.state, ctx);
+        }
+        return;
+    }
     let Some(folder) = app.state.config.local_mod_folder.clone() else {
         return;
     };
-    if !folder.is_dir() || app.consolidation.is_some() {
+    if !folder.is_dir() {
         return;
     }
     let data: ModData = (**app.state.mod_data).clone();
     let cache_dir = app.state.dirs.cache_dir.clone();
-    let config_dir = app.state.dirs.config_dir.clone();
     let (tx, rx) = channel::channel();
-    egui::DragAndDrop::clear_payload(ctx);
     let ctx = ctx.clone();
     std::thread::spawn(move || {
-        let result = relocation::recover(&data, &config_dir, &cache_dir)
-            .and_then(|()| relocation::plan(&data, &folder, &cache_dir));
+        let result = relocation::plan(&data, &folder, &cache_dir);
         let _ = tx.send(result);
         ctx.request_repaint();
     });
@@ -69,6 +138,12 @@ fn begin_copy(app: &App, ctx: &egui::Context, plan: Plan) -> Consolidation {
 }
 
 fn commit(app: &mut App, ctx: &egui::Context, journal: Journal) -> Consolidation {
+    if !journal.matches_sources(
+        &app.state.mod_data,
+        app.state.config.local_mod_folder.as_deref(),
+    ) {
+        return failure("The local mods folder or mod references changed during the move. No original files were removed; verified copies may remain. Retry recovery before moving again.".into());
+    }
     let old: ModData = (**app.state.mod_data).clone();
     journal.apply(&mut app.state.mod_data);
     if let Err(error) = app.state.mod_data.save() {
@@ -106,8 +181,9 @@ fn commit(app: &mut App, ctx: &egui::Context, journal: Journal) -> Consolidation
     let ctx = ctx.clone();
     std::thread::spawn(move || {
         let result = relocation::finish(&journal, &data, &config_dir, &cache_dir);
-        store.remap_local_files(&mappings, result.is_ok());
-        if result.is_err() {
+        let verified = matches!(&result, Ok(relocation::FinishOutcome::Complete(_)));
+        store.remap_local_files(&mappings, verified);
+        if !verified {
             let specs: Vec<_> = mappings
                 .values()
                 .map(|(url, _)| ModSpecification::new(url.clone()))
@@ -120,6 +196,54 @@ fn commit(app: &mut App, ctx: &egui::Context, journal: Journal) -> Consolidation
     Consolidation::Cleaning(rx)
 }
 
+fn complete(
+    app: &mut App,
+    ctx: &egui::Context,
+    outcome: relocation::FinishOutcome,
+) -> Consolidation {
+    let repairs = matches!(&outcome, relocation::FinishOutcome::Repair { .. });
+    let result = relocation::resolve_outcome(&mut app.state, outcome);
+    if repairs {
+        app.edit_history
+            .reset(&app.state.mod_data, app.state.mod_data.revision());
+        app.profile_issues.clear();
+        app.install_state.pak_fix_identities = None;
+        app.lint_state.lint_selected_mods.clear();
+        app.lint_state.lint_focus = None;
+        folder_import::reset_schedule(app);
+        let specs = crate::mod_identity::all_specs(&app.state.mod_data);
+        let store = app.state.store.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            store.refresh_local_files(&specs);
+            ctx.request_repaint();
+        });
+    }
+    match result {
+        Ok((message, success)) => Consolidation::Result { message, success },
+        Err(error) => failure(error),
+    }
+}
+
+fn poll_cleanup(
+    app: &mut App,
+    ctx: &egui::Context,
+    rx: WorkerReceiver<Result<relocation::FinishOutcome, String>>,
+    recovering: bool,
+) -> Consolidation {
+    match rx.try_recv() {
+        Ok(Ok(outcome)) => complete(app, ctx, outcome),
+        Ok(Err(error)) => failure(format!(
+            "Recovery or cleanup could not finish: {error}\nRemaining files were retained where possible. Retry recovery or keep files and clear the journal."
+        )),
+        Err(TryRecvError::Empty) if recovering => Consolidation::Recovering(rx),
+        Err(TryRecvError::Empty) => Consolidation::Cleaning(rx),
+        Err(TryRecvError::Disconnected) => {
+            failure("Recovery worker stopped. Retry recovery before moving more files.".into())
+        }
+    }
+}
+
 /// Render the consolidation modal over the normal frame. The modal blocks
 /// widgets; the frame's busy guards block global shortcuts and other jobs.
 /// Copying and hashing stay on workers; commit uses the existing atomic save.
@@ -128,6 +252,7 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) -> bool {
         return false;
     };
     state = match state {
+        Consolidation::Recovering(rx) => poll_cleanup(app, ctx, rx, true),
         Consolidation::Scanning(rx) => match rx.try_recv() {
             Ok(Ok(plan)) => Consolidation::Preview(plan),
             Ok(Err(error)) => failure(error),
@@ -158,24 +283,16 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) -> bool {
                 }
             }
         },
-        Consolidation::Cleaning(rx) => match rx.try_recv() {
-            Ok(Ok(message)) => Consolidation::Result {
-                message,
-                success: true,
-            },
-            Ok(Err(error)) => failure(format!(
-                "Mod paths were saved, but cleanup could not finish: {error}\nRestart Mintfixed to retry recovery."
-            )),
-            Err(TryRecvError::Empty) => Consolidation::Cleaning(rx),
-            Err(TryRecvError::Disconnected) => {
-                failure("Cleanup stopped; restart Mintfixed to recover.".into())
-            }
-        },
+        Consolidation::Cleaning(rx) => poll_cleanup(app, ctx, rx, false),
         other => other,
     };
     let mut header_close = false;
     let mut close = false;
     let mut confirm = false;
+    let mut clear_recovery = false;
+    let mut retry_recovery = false;
+    let pending_recovery = matches!(&state, Consolidation::Result { success: false, .. })
+        && relocation::journal_pending(&app.state.dirs.config_dir);
     let id = egui::Id::new("local_mod_consolidation");
     let modal = egui::Modal::new(id).backdrop_color(egui::Color32::from_black_alpha(60)).show(ctx, |ui| {
         ui.set_width(420.0_f32.min(ui.ctx().screen_rect().width() - 40.0).max(1.0));
@@ -197,6 +314,7 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) -> bool {
 });
         ui.separator();
         match &state {
+            Consolidation::Recovering(_) => { ui.horizontal(|ui| { ui.spinner(); ui.label("Recovering previous local mod move…"); }); }
             Consolidation::Scanning(_) => { ui.horizontal(|ui| { ui.spinner(); ui.label("Scanning all profiles and groups…"); }); }
             Consolidation::Preview(plan) => {
                 ui.label("Move referenced local PAK and ZIP files into your configured mods folder.");
@@ -264,11 +382,18 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) -> bool {
                                                 .on_hover_text(full);
                                         };
                                         path_line(ui, "Incoming file", &conflict.incoming);
+                                        let comparison = |same: Option<bool>| match same {
+                                            Some(true) => "Identical contents",
+                                            Some(false) => "Different contents",
+                                            None => "Contents could not be compared",
+                                        };
                                         if let Some(existing) = &conflict.existing {
                                             path_line(ui, "Already in destination", existing);
+                                            ui.small(comparison(conflict.existing_identical));
                                         }
                                         if let Some(other) = &conflict.other_source {
                                             path_line(ui, "Other incoming file", other);
+                                            ui.small(comparison(conflict.other_identical));
                                         }
                                     }
                                 });
@@ -300,7 +425,16 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) -> bool {
                 ui.horizontal(|ui| { ui.spinner(); ui.label("Updating cache and removing verified originals…"); });
             }
             Consolidation::Result { message, success } => {
-                if *success { ui.label(message); } else { ui.colored_label(ui.visuals().error_fg_color, message); }
+                egui::ScrollArea::vertical().id_salt("local_move_result").max_height(220.0).auto_shrink([false, true]).show(ui, |ui| {
+                    if *success { ui.label(message); } else { ui.colored_label(ui.visuals().error_fg_color, message); }
+                });
+                if pending_recovery {
+                    ui.small("Clearing recovery keeps all remaining files but does not repair missing references.");
+                    ui.horizontal_wrapped(|ui| {
+                        retry_recovery = ui.add(mint_text_button("Retry recovery")).clicked();
+                        clear_recovery = ui.add(mint_text_button("Keep files and clear recovery")).clicked();
+                    });
+                }
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width().max(0.0), ui.spacing().interact_size.y),
                     egui::Layout::right_to_left(egui::Align::Center),
@@ -319,12 +453,40 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) -> bool {
     {
         close = true;
     }
-    if !close && !header_close {
+    if clear_recovery {
+        app.consolidation = Some(match relocation::discard(&app.state.dirs.config_dir) {
+            Ok(()) => Consolidation::Result {
+                message: "Recovery cleared. All remaining files were kept.".into(),
+                success: true,
+            },
+            Err(error) => failure(format!("Could not clear recovery: {error}")),
+        });
+    } else if retry_recovery {
+        app.consolidation = match app.state.mod_data.save() {
+            Ok(()) => startup_recovery(&app.state, ctx),
+            Err(error) => Some(failure(format!(
+                "Could not save paths before recovery: {error}"
+            ))),
+        };
+    } else if !close && !header_close {
         app.consolidation = Some(match state {
             Consolidation::Preview(plan) if confirm => begin_copy(app, ctx, plan),
             other => other,
         });
     }
-    ctx.request_repaint_after(Duration::from_millis(150));
+    // Workers notify on progress and completion; only animate active work.
+    if matches!(
+        &app.consolidation,
+        Some(
+            Consolidation::Scanning(_)
+                | Consolidation::Recovering(_)
+                | Consolidation::Copying { .. }
+                | Consolidation::Cleaning(_)
+        )
+    ) {
+        ctx.request_repaint_after(Duration::from_millis(150));
+    } else if app.consolidation.is_none() || clear_recovery || retry_recovery {
+        ctx.request_repaint();
+    }
     true
 }

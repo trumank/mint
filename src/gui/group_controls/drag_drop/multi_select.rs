@@ -233,11 +233,11 @@ impl Drag {
     }
 
     pub(in crate::gui) fn begin_selection_frame(ui: &mut Ui, profile: &str, manual: bool) {
-        let keyboard_free = !ui.ctx().wants_keyboard_input();
+        let keyboard_free = ui.is_enabled() && !ui.ctx().wants_keyboard_input();
         let ctrl_a = manual
             && keyboard_free
             && ui.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::A));
-        let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
+        let escape = ui.is_enabled() && ui.input(|input| input.key_pressed(egui::Key::Escape));
         Self::update_selection(ui.ctx(), |map| {
             let state = map.entry(profile.to_owned()).or_default();
             state.previous_visible = std::mem::take(&mut state.visible);

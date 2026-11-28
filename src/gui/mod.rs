@@ -340,7 +340,8 @@ impl App {
     ) -> Result<Self, MintError> {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let (tx, rx) = mpsc::channel(10);
-        let state = State::init(dirs)?;
+        let state = State::init_for_gui(dirs)?;
+        let consolidation = settings::consolidation::startup_recovery(&state, &cc.egui_ctx);
         let recent_crash = crash_notice::find_recent_unseen(&state);
         #[cfg(all(feature = "hook", target_os = "windows"))]
         let startup_crash_reporter_update =
@@ -375,7 +376,7 @@ impl App {
             window_provider_parameters: None,
             settings_window: None,
             folder_import: Default::default(),
-            consolidation: None,
+            consolidation,
             modio_texture_handle: None,
             open_profiles: Default::default(),
             cache: Default::default(),

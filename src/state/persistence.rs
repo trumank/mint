@@ -14,6 +14,14 @@ impl State {
     }
 
     pub fn init(dirs: Dirs) -> Result<Self, StateError> {
+        Self::init_inner(dirs, true)
+    }
+
+    pub(crate) fn init_for_gui(dirs: Dirs) -> Result<Self, StateError> {
+        Self::init_inner(dirs, false)
+    }
+
+    fn init_inner(dirs: Dirs, recover_sync: bool) -> Result<Self, StateError> {
         let config_path = dirs.config_dir.join("config.json");
 
         let config = read_config_or_default(&config_path)?;
@@ -44,20 +52,30 @@ impl State {
         }
         let mod_data = ConfigWrapper::<VersionAnnotatedModData>::new(mod_data_path, mod_data);
         // The loader commits migrations before creating an auto-saving wrapper.
-        if let Err(error) =
-            super::local_consolidation::recover(&mod_data, &dirs.config_dir, &dirs.cache_dir)
-        {
-            tracing::warn!(%error, "Local mod consolidation recovery incomplete; originals retained where possible");
-        }
-
         let store = ModStore::new(&dirs.cache_dir, &config.provider_parameters)?.into();
-
-        Ok(Self {
+        let mut state = Self {
             dirs,
             config,
             mod_data,
             store,
-        })
+        };
+        // CLI callers have no frame loop; GUI recovery is dispatched separately.
+        if recover_sync && super::local_consolidation::journal_pending(&state.dirs.config_dir) {
+            let result = super::local_consolidation::recover(
+                &state.mod_data,
+                &state.dirs.config_dir,
+                &state.dirs.cache_dir,
+            )
+            .and_then(|outcome| super::local_consolidation::resolve_outcome(&mut state, outcome));
+            match result {
+                Ok((message, true)) => tracing::info!(%message, "Local mod move recovered"),
+                Ok((message, false)) => {
+                    tracing::warn!(%message, "Local mod move recovery retained files")
+                }
+                Err(error) => tracing::warn!(%error, "Local mod move recovery incomplete"),
+            }
+        }
+        Ok(state)
     }
 }
 

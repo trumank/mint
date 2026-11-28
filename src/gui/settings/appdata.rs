@@ -116,6 +116,9 @@ pub(super) fn appdata_location_settings(
         }
     });
 
+    if !ui.is_enabled() {
+        return;
+    }
     // The modal backdrop blocks input to Settings and the rest of the application.
     if change_popup_open && !reset_popup_open {
         let mut close_change_popup = false;
