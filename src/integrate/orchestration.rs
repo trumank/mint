@@ -24,6 +24,23 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         installed: 0,
         skipped,
     };
+    // Defense in depth for callers that supply already-resolved mod inputs.
+    // Keep source locations aligned with the filtered inputs.
+    let (mods, locations) = if config.bitfix_enabled {
+        (mods, locations)
+    } else {
+        let mut filtered_mods = Vec::new();
+        let mut filtered_locations = Vec::new();
+        for (index, item) in mods.into_iter().enumerate() {
+            if !crate::bitfix::is_patch(&item.0) {
+                filtered_mods.push(item);
+                if let Some(location) = locations.get(index) {
+                    filtered_locations.push(location.clone());
+                }
+            }
+        }
+        (filtered_mods, filtered_locations)
+    };
     let mods = crate::installation::validation::prepare_packer_inputs_with_report(
         mods,
         &locations,
@@ -111,11 +128,15 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     }
 
     // Resolve bitfix installation before building the replacement mod archive.
-    let bitfix_patches: Vec<_> = bitfix_patches
-        .iter()
-        .map(|(info, path)| (info.name.as_str(), path.as_path()))
-        .collect();
-    crate::bitfix::sync(&installation, &bitfix_patches)?;
+    if config.bitfix_enabled {
+        let bitfix_patches: Vec<_> = bitfix_patches
+            .iter()
+            .map(|(info, path)| (info.name.as_str(), path.as_path()))
+            .collect();
+        crate::bitfix::sync(&installation, &bitfix_patches)?;
+    } else {
+        crate::bitfix::disable(&installation)?;
+    }
 
     #[cfg(feature = "hook")]
     {

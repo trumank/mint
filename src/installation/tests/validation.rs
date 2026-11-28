@@ -198,6 +198,7 @@ fn packer_rechecks_versions_before_reading_game_or_truncating_output() {
         dir.path().join("FSD-WindowsNoEditor.pak"),
         mint_lib::mod_info::MetaConfig {
             bundled_crash_reporter: false,
+            bitfix_enabled: false,
         },
         vec![
             (info("file", "Local", "local"), missing.clone()),

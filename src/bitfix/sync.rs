@@ -1,6 +1,6 @@
 //! Managed Lua patch installation. Retains manifest-based ownership checks.
-use super::proxy::{conflicting_proxy, remove_dll_if_unused, remove_if_exists};
-use super::{DLL, MANIFEST, PATCH_DIR, PROXY_NAME};
+use super::proxy::{activate, deactivate, has_lua_patches, remove_if_exists, validate_activation};
+use super::{MANIFEST, PATCH_DIR};
 use crate::integrate::IntegrationError;
 use fs_err as fs;
 use mint_lib::{DRGInstallation, DRGInstallationType};
@@ -11,23 +11,39 @@ fn err(msg: String) -> IntegrationError {
     IntegrationError::GenericError { msg }
 }
 
-/// Make the game's bitfix setup match `patches` (mod name, local file): an empty list removes
-/// what mint installed. Called at the end of integration and by uninstall.
+/// Synchronize an explicitly enabled Bitfix installation.
 pub fn sync(
     installation: &DRGInstallation,
     patches: &[(&str, &Path)],
 ) -> Result<(), IntegrationError> {
+    sync_impl(installation, patches, true)
+}
+
+/// Disable Bitfix and remove only Mintfixed-managed scripts, retaining manual scripts and the DLL.
+pub fn disable(installation: &DRGInstallation) -> Result<(), IntegrationError> {
+    sync_impl(installation, &[], false)
+}
+
+fn sync_impl(
+    installation: &DRGInstallation,
+    patches: &[(&str, &Path)],
+    enabled: bool,
+) -> Result<(), IntegrationError> {
     let bin = installation.binaries_directory();
     let dir = bin.join(PATCH_DIR);
     let manifest = dir.join(MANIFEST);
-    // Check for an incompatible proxy before deleting managed scripts.
-    if !patches.is_empty()
-        && let Some(path) = conflicting_proxy(installation)?
-    {
-        return Err(err(format!(
-            "{} exists and is not mint's bitfix build; open the Bitfix menu to resolve the conflict",
-            path.display()
-        )));
+    let steam = matches!(installation.installation_type, DRGInstallationType::Steam);
+    if enabled && !patches.is_empty() {
+        if !steam {
+            return Err(err(
+                "bitfix patches are only supported on the Steam version of DRG".into(),
+            ));
+        }
+        validate_activation(&bin)?;
+    }
+    if !enabled {
+        // Fail before touching managed files if the proxy cannot be parked.
+        deactivate(&bin)?;
     }
 
     // Now remove old managed patches after DLL validation.
@@ -42,28 +58,15 @@ pub fn sync(
 
     if patches.is_empty() {
         remove_if_exists(&manifest)?;
-        return remove_dll_if_unused(&bin, &dir);
-    }
-    if !matches!(installation.installation_type, DRGInstallationType::Steam) {
-        return Err(err(
-            "bitfix patches are only supported on the Steam version of DRG".into(),
-        ));
-    }
-
-    // Then the proxy slot: never take over a d3d9.dll that is someone else's (ReShade, a
-    // hand-installed bitfix build), and check it before writing anything.
-    let dll = bin.join(PROXY_NAME);
-    let dll_missing = match fs::read(&dll) {
-        Ok(existing) if existing == DLL => false,
-        Ok(_) => {
-            return Err(err(format!(
-                "{} exists and is not mint's bitfix build; remove it to let mint install bitfix",
-                dll.display()
-            )));
+        if enabled && steam && has_lua_patches(&dir)? {
+            // The user opted in: restore the DLL even for exclusively manual scripts.
+            activate(&bin)?;
+        } else {
+            deactivate(&bin)?;
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => true,
-        Err(e) => return Err(e.into()),
-    };
+        std::fs::remove_dir(&dir).ok(); // Empty directories only.
+        return Ok(());
+    }
 
     fs::create_dir_all(&dir)?;
     let mut installed = Vec::new();
@@ -94,10 +97,7 @@ pub fn sync(
     }
     fs::write(&manifest, installed.join("\n"))?;
 
-    if dll_missing {
-        info!("bitfix: installing {}", dll.display());
-        fs::write(&dll, DLL)?;
-    }
+    activate(&bin)?;
     info!("bitfix: {} patch(es) installed", installed.len());
     Ok(())
 }

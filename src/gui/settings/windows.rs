@@ -329,6 +329,35 @@ impl App {
                         }
                         ui.end_row();
 
+                        ui.label("Enable Bitfix:");
+                        let busy = self.install_state.integrate_rid.is_some()
+                            || self.install_state.update_rid.is_some()
+                            || self.resolve_state.resolve_mod_rid.is_some();
+                        let config = &mut self.state.config;
+                        let previous = config.bitfix_enabled;
+                        let changed = ui.add_enabled_ui(!busy, |ui| {
+                            ui.add(toggle_switch(&mut config.bitfix_enabled))
+                                .on_hover_text("Allow native Lua binary patches. Off by default. Close DRG before changing this setting. Enabling applies on the next Install; disabling parks the DLL immediately.")
+                                .changed()
+                        }).inner;
+                        if changed {
+                            if let Err(error) = config.save() {
+                                config.bitfix_enabled = previous;
+                                self.status_state.last_action = Some(LastAction::failure(format!("Could not save Bitfix setting: {error}")));
+                            } else if !config.bitfix_enabled
+                                && let Some(pak) = config.drg_pak_path.as_ref()
+                            {
+                                let result = mint_lib::DRGInstallation::from_pak_path(pak)
+                                    .map_err(|error| error.to_string())
+                                    .and_then(|installation| crate::bitfix::disable(&installation)
+                                        .map_err(|error| error.to_string()));
+                                if let Err(error) = result {
+                                    self.status_state.last_action = Some(LastAction::failure(format!("Bitfix setting is off, but disabling the installed DLL failed: {error}. Close DRG and retry Install or Uninstall.")));
+                                }
+                            }
+                        }
+                        ui.end_row();
+
                         ui.label("Stop Update cache on mod errors:");
                         let config = &mut self.state.config;
                         if ui

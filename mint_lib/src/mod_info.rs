@@ -202,6 +202,9 @@ pub struct MetaConfig {
     /// not serialized: the hook learns it from the `mintfixed-bpcrash/disabled` marker instead.
     #[serde(skip)]
     pub bundled_crash_reporter: bool,
+    /// Integration-only opt-in; the game hook does not need this setting.
+    #[serde(skip)]
+    pub bitfix_enabled: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MetaMod {

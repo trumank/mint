@@ -106,6 +106,10 @@ async fn integrate_async(
     message_tx: Sender<Message>,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
     let update = false;
+    let mut entries = entries;
+    if !config.bitfix_enabled {
+        entries.retain(|entry| !crate::bitfix::is_patch_spec(&entry.spec));
+    }
     let mod_specs: Vec<_> = entries.iter().map(|entry| entry.spec.clone()).collect();
 
     let mods = store.resolve_mods(&mod_specs, update).await?;

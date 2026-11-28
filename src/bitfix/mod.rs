@@ -4,29 +4,40 @@
 //! `Binaries/Win64/bitfix/` and installs the DLL as `d3d9.dll` beside the exe; the mint hook
 //! already holds `x3daudio1_7.dll`. Patches are tracked in a manifest so that disabling them, or
 //! uninstalling, removes exactly what mint placed and never a hand-installed file.
+//! The bundled proxy is parked as `d3d9.dll.disabled` while Bitfix is disabled or uninstalled.
 //!
 //! The DLL is the official CI build of trumank/bitfix@7cd8ee9 (release asset
 //! `bitfix-7cd8ee9.zip`), bundled in `assets/bitfix/` with its MIT license. bitfix only publishes a
 //! rolling `latest` pre-release that CI re-cuts on every push, so a pinned download URL would rot.
 //! To update: replace `assets/bitfix/bitfix.dll` and bump `DLL_SHA256` below.
 
-use crate::providers::ModInfo;
+use crate::providers::{ModInfo, ModSpecification};
 
 mod proxy;
 mod sync;
 
 pub use proxy::conflicting_proxy;
-pub use sync::sync;
+pub use sync::{disable, sync};
 
 const DLL: &[u8] = include_bytes!("../../assets/bitfix/bitfix.dll");
 #[cfg(test)]
 const DLL_SHA256: &str = "b07861dac526f3617cd9652bc31e157b2240da65c66ab2fa64135ba7ba0ca5f6";
 const PROXY_NAME: &str = "d3d9.dll";
+const DISABLED_PROXY_NAME: &str = "d3d9.dll.disabled";
 const PATCH_DIR: &str = "bitfix";
 const MANIFEST: &str = "mint_installed.txt";
 
 pub fn is_patch(info: &ModInfo) -> bool {
     info.name.to_ascii_lowercase().ends_with(".lua")
+}
+
+pub(crate) fn is_patch_spec(spec: &ModSpecification) -> bool {
+    spec.url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(&spec.url)
+        .to_ascii_lowercase()
+        .ends_with(".lua")
 }
 
 #[cfg(test)]
@@ -94,16 +105,65 @@ mod tests {
         assert!(sync(&installation, &[("hand.lua", &other)]).is_err());
         assert_eq!(fs::read_to_string(dir.join("hand.lua")).unwrap(), "old");
 
-        // While a hand-installed patch remains, the DLL stays for it.
-        sync(&installation, &[]).unwrap();
+        // Uninstall parks the DLL even if a manually installed Lua script remains.
+        disable(&installation).unwrap();
         assert!(!dir.join("fix.lua").exists());
-        assert!(bin.join(PROXY_NAME).exists());
+        assert!(!bin.join(PROXY_NAME).exists());
+        assert_eq!(fs::read(bin.join(DISABLED_PROXY_NAME)).unwrap(), DLL);
+        assert_eq!(fs::read_to_string(dir.join("hand.lua")).unwrap(), "old");
+        disable(&installation).unwrap(); // Idempotent.
+
+        // An enabled reinstall restores the parked DLL for the hand-installed script.
+        sync(&installation, &[]).unwrap();
+        assert_eq!(fs::read(bin.join(PROXY_NAME)).unwrap(), DLL);
+        assert!(!bin.join(DISABLED_PROXY_NAME).exists());
+        sync(&installation, &[("fix.lua", &src)]).unwrap();
+        assert!(dir.join("fix.lua").exists());
 
         fs::remove_file(dir.join("hand.lua")).unwrap();
         sync(&installation, &[]).unwrap();
         assert!(!bin.join(PROXY_NAME).exists());
+        assert!(bin.join(DISABLED_PROXY_NAME).exists());
         assert!(!dir.join(MANIFEST).exists());
         assert!(disabled.exists());
+    }
+
+    #[test]
+    fn disabling_never_overwrites_a_foreign_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let installation = DRGInstallation {
+            root: tmp.path().join("FSD"),
+            installation_type: DRGInstallationType::Steam,
+        };
+        let bin = installation.binaries_directory();
+        fs::create_dir_all(&bin).unwrap();
+        fs::write(bin.join(PROXY_NAME), DLL).unwrap();
+        fs::write(bin.join(DISABLED_PROXY_NAME), b"foreign backup").unwrap();
+        assert!(disable(&installation).is_err());
+        assert_eq!(fs::read(bin.join(PROXY_NAME)).unwrap(), DLL);
+        assert_eq!(
+            fs::read(bin.join(DISABLED_PROXY_NAME)).unwrap(),
+            b"foreign backup"
+        );
+    }
+
+    #[test]
+    fn disabled_proxy_is_restored_for_managed_scripts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let installation = DRGInstallation {
+            root: tmp.path().join("FSD"),
+            installation_type: DRGInstallationType::Steam,
+        };
+        let src = tmp.path().join("fix.lua");
+        fs::write(&src, "return {}").unwrap();
+        let bin = installation.binaries_directory();
+        sync(&installation, &[("fix.lua", &src)]).unwrap();
+        disable(&installation).unwrap();
+        assert!(!bin.join(PROXY_NAME).exists());
+        sync(&installation, &[("fix.lua", &src)]).unwrap();
+        assert_eq!(fs::read(bin.join(PROXY_NAME)).unwrap(), DLL);
+        assert!(!bin.join(DISABLED_PROXY_NAME).exists());
+        assert!(bin.join(PATCH_DIR).join("fix.lua").exists());
     }
 
     #[test]

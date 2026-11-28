@@ -119,9 +119,14 @@ async fn resolve_selection_and_integrate<P: AsRef<Path>>(
     entries: &[state::InstallEntry],
     update: bool,
 ) -> Result<(), IntegrationError> {
+    let entries: Vec<_> = entries
+        .iter()
+        .filter(|entry| state.config.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
+        .cloned()
+        .collect();
     let mod_specs: Vec<_> = entries.iter().map(|entry| entry.spec.clone()).collect();
     let mods = state.store.resolve_mods(&mod_specs, update).await?;
-    let selection = installation::validation::select_installation_inputs(entries, &mods)?;
+    let selection = installation::validation::select_installation_inputs(&entries, &mods)?;
     let to_integrate = selection.mods;
 
     let missing_deps =

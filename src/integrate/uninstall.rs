@@ -38,7 +38,7 @@ pub fn uninstall<P: AsRef<Path>>(path_pak: P, modio_mods: HashSet<u32>) -> Resul
     if let Err(err) = crate::crash_reporter::stop(&installation.binaries_directory()) {
         warn!("failed to stop Mintfixed crash reporter: {err:#}");
     }
-    crate::bitfix::sync(&installation, &[]).whatever_context("failed to remove bitfix")?;
+    crate::bitfix::disable(&installation).whatever_context("failed to disable bitfix")?;
     uninstall_modio(&installation, modio_mods).ok();
     Ok(())
 }

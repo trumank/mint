@@ -14,12 +14,7 @@ pub(in crate::gui) struct BitfixMenu {
 }
 
 pub(in crate::gui) fn is_lua_spec(spec: &ModSpecification) -> bool {
-    spec.url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(&spec.url)
-        .to_ascii_lowercase()
-        .ends_with(".lua")
+    crate::bitfix::is_patch_spec(spec)
 }
 
 pub(in crate::gui) fn toolbar_button(ui: &mut Ui) -> bool {
@@ -32,6 +27,9 @@ pub(in crate::gui) fn toolbar_button(ui: &mut Ui) -> bool {
 }
 
 fn conflict_for_active(state: &State) -> Result<Option<PathBuf>, String> {
+    if !state.config.bitfix_enabled {
+        return Ok(None);
+    }
     let profile = &state.mod_data.active_profile;
     if !state
         .mod_data
@@ -136,6 +134,17 @@ impl App {
             return;
         }
         let mut open = self.bitfix_menu.open;
+        if !self.state.config.bitfix_enabled {
+            self.bitfix_menu.drop_hovered = false;
+            egui::Window::new("Manage Bitfix scripts")
+                .open(&mut open)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label("Enable Bitfix in Settings to use this feature.");
+                });
+            self.bitfix_menu.open = open;
+            return;
+        }
         let mut add = false;
         let mut install = false;
         let mut changed = false;
@@ -277,6 +286,10 @@ impl App {
     }
 
     pub(in crate::gui) fn show_bitfix_conflict(&mut self, ctx: &egui::Context) {
+        if !self.state.config.bitfix_enabled {
+            self.bitfix_menu.pending_conflict = None;
+            return;
+        }
         let Some((path, original_bytes)) = self.bitfix_menu.pending_conflict.as_ref() else {
             return;
         };

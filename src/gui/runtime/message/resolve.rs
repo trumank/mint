@@ -64,6 +64,9 @@ impl ResolveMods {
         Self::send_inner(app, ctx, specs, is_dependency, false);
     }
     pub fn send_bitfix(app: &mut App, ctx: &egui::Context, specs: Vec<ModSpecification>) {
+        if !app.state.config.bitfix_enabled {
+            return;
+        }
         Self::send_inner(app, ctx, specs, false, true);
     }
     fn send_inner(

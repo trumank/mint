@@ -121,6 +121,9 @@ pub struct Config {
     /// Install and autolaunch the pinned BP-Crash-Reporter on integrate.
     #[serde(default = "default_true")]
     pub bundled_crash_reporter: bool,
+    /// Native Lua binary patches are explicitly opt-in, including for existing configs.
+    #[serde(default)]
+    pub bitfix_enabled: bool,
     /// Stop Update cache when a mod can't be refreshed for a reason that may
     /// pass (network, rate limit, auth) instead of warning and keeping its
     /// cached version. Mods mod.io has removed never stop it.
@@ -213,6 +216,7 @@ impl Default for Config!["0.0.0"] {
             confirm_deletion: true,
             show_changelog: true,
             bundled_crash_reporter: true,
+            bitfix_enabled: false,
             strict_cache_update: false,
             archive_unused_on_update: false,
             elytras_pak_fix_recommendations: false,
@@ -224,6 +228,7 @@ impl From<&VersionAnnotatedConfig> for MetaConfig {
     fn from(value: &VersionAnnotatedConfig) -> Self {
         MetaConfig {
             bundled_crash_reporter: value.bundled_crash_reporter,
+            bitfix_enabled: value.bitfix_enabled,
         }
     }
 }
@@ -231,6 +236,16 @@ impl From<&VersionAnnotatedConfig> for MetaConfig {
 #[cfg(test)]
 mod state_config_save_failure_tests {
     use super::*;
+
+    #[test]
+    fn bitfix_defaults_to_off_for_new_and_legacy_configurations() {
+        let fresh = <Config!["0.0.0"]>::default();
+        assert!(!fresh.bitfix_enabled);
+        let mut legacy = serde_json::to_value(&fresh).unwrap();
+        legacy.as_object_mut().unwrap().remove("bitfix_enabled");
+        let loaded: Config!["0.0.0"] = serde_json::from_value(legacy).unwrap();
+        assert!(!loaded.bitfix_enabled);
+    }
 
     #[test]
     fn elytras_pak_fixes_are_opt_in_and_persisted() {
