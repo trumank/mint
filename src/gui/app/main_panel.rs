@@ -4,7 +4,7 @@ use crate::gui::*;
 impl App {
     pub(in crate::gui) fn frame_main_panel(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
-            if self.pak_fix_downloading() || self.install_state.integrate_rid.is_some() || self.install_state.update_rid.is_some() || self.lint_state.lint_rid.is_some()
+            if self.consolidation.is_some() || self.pak_fix_downloading() || self.install_state.integrate_rid.is_some() || self.install_state.update_rid.is_some() || self.lint_state.lint_rid.is_some()
             {
                 ui.disable();
             }
@@ -292,6 +292,10 @@ impl App {
             // must access memory outside of input lock to prevent deadlock
             let is_anything_focused = ctx.memory(|m| m.focused().is_some());
             ctx.input(|i| {
+                // Modal layering blocks widgets, not raw input handlers.
+                if self.consolidation.is_some() {
+                    return;
+                }
                 if !i.raw.dropped_files.is_empty()
                     && !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()
                     && self.install_state.update_rid.is_none()

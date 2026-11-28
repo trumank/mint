@@ -4,6 +4,9 @@ use crate::gui::*;
 impl App {
     pub(in crate::gui) fn frame_toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("bottom_panel").show(ctx, |ui| {
+            if self.consolidation.is_some() {
+                ui.disable();
+            }
             ui.horizontal(|ui| {
                 // Tighten button gaps without changing the two toolbar groups.
                 ui.spacing_mut().item_spacing.x = 4.0;

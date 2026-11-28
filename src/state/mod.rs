@@ -4,6 +4,7 @@
 pub mod config;
 mod groups;
 pub(crate) use groups::attach_group;
+pub(crate) mod local_consolidation;
 pub(crate) mod local_files;
 pub(crate) use groups::palette as group_palette;
 mod migration;

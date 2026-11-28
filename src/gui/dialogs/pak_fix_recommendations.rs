@@ -561,7 +561,8 @@ impl App {
     }
 
     fn can_start_pak_fix_download(&self) -> bool {
-        !self.pak_fix_downloading()
+        self.consolidation.is_none()
+            && !self.pak_fix_downloading()
             && self.install_state.integrate_rid.is_none()
             && self.install_state.update_rid.is_none()
             && self.lint_state.lint_rid.is_none()
@@ -626,7 +627,10 @@ impl App {
             .as_ref()
             .is_none_or(|snapshot| snapshot.revision != revision)
         {
-            if self.install_state.pak_fix_scan.is_none() && !self.pak_fix_downloading() {
+            if self.consolidation.is_none()
+                && self.install_state.pak_fix_scan.is_none()
+                && !self.pak_fix_downloading()
+            {
                 PakFixScan::send(self, ui.ctx(), revision);
             }
             ui.weak("Checking PAK fixes...");

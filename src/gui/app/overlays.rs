@@ -13,7 +13,9 @@ impl App {
             self.show_profile_windows(ctx);
         }
         let local_mod_folder = self.state.config.local_mod_folder.clone();
-        if !self.pak_fix_downloading()
+        // Missing-file scans can relink paths automatically, without a click.
+        if self.consolidation.is_none()
+            && !self.pak_fix_downloading()
             && missing_local_files::show(
                 ctx,
                 self.state.mod_data.deref_mut().deref_mut(),
@@ -25,9 +27,12 @@ impl App {
                 .reset(&self.state.mod_data, self.state.mod_data.revision());
         }
         self.show_settings(ctx);
-        folder_import::tick(self, ctx);
-        if !self.pak_fix_downloading() {
-            folder_import::show_preview(self, ctx);
+        // Pause local import jobs and previews until the path migration is done.
+        if self.consolidation.is_none() {
+            folder_import::tick(self, ctx);
+            if !self.pak_fix_downloading() {
+                folder_import::show_preview(self, ctx);
+            }
         }
         self.show_lints_toggle(ctx);
         self.show_lint_report(ctx);

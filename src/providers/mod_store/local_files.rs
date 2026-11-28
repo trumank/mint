@@ -3,6 +3,25 @@ use super::*;
 use std::path::Path;
 
 impl ModStore {
+    /// Relocate verified local digest keys without touching provider download metadata.
+    pub(crate) fn remap_local_files(
+        &self,
+        mappings: &std::collections::BTreeMap<String, (String, [u8; 32])>,
+        verified: bool,
+    ) {
+        let _refresh = self.local_refresh.lock().unwrap();
+        let mut cache = self.local_files.write().unwrap();
+        for (old, (new, digest)) in mappings {
+            cache.1.remove(old);
+            if verified {
+                cache.1.insert(new.clone(), *digest);
+            } else {
+                cache.1.remove(new);
+            }
+        }
+        cache.0 = cache.0.wrapping_add(1);
+    }
+
     pub(crate) fn metadata_revision(&self) -> (u64, u64) {
         (
             self.cache.read().unwrap().revision,

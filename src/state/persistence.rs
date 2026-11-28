@@ -44,6 +44,11 @@ impl State {
         }
         let mod_data = ConfigWrapper::<VersionAnnotatedModData>::new(mod_data_path, mod_data);
         // The loader commits migrations before creating an auto-saving wrapper.
+        if let Err(error) =
+            super::local_consolidation::recover(&mod_data, &dirs.config_dir, &dirs.cache_dir)
+        {
+            tracing::warn!(%error, "Local mod consolidation recovery incomplete; originals retained where possible");
+        }
 
         let store = ModStore::new(&dirs.cache_dir, &config.provider_parameters)?.into();
 

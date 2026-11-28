@@ -105,6 +105,22 @@ impl App {
         }
         let mut auto_save_local_folder: Option<(String, bool)> = None;
         let mut rescan_folder = false;
+        let mut consolidate = false;
+        let can_consolidate = self.consolidation.is_none()
+            && !self.needs_restart
+            && self.install_state.integrate_rid.is_none()
+            && self.install_state.update_rid.is_none()
+            && self.install_state.pak_fix_scan.is_none()
+            && self.lint_state.lint_rid.is_none()
+            && self.resolve_state.resolve_mod_rid.is_none()
+            && self.resolve_state.pending_replacement_addition.is_none()
+            && self.pending_group_files == 0
+            && self.pending_group_mod_removal.is_none()
+            && self.update_state.self_update_rid.is_none()
+            && self
+                .window_provider_parameters
+                .as_ref()
+                .is_none_or(|window| window.check_rid.is_none());
         if let Some(window) = &mut self.settings_window {
             let mut open = true;
             let mut try_save = false;
@@ -179,6 +195,18 @@ impl App {
                             restart_available,
                             self.update_state.original_exe_path.as_deref(),
                         );
+                        ui.end_row();
+                        ui.label("Move local mods:");
+                        if ui.add_enabled(
+                            can_consolidate && !window.local_mod_folder.trim().is_empty(),
+                            crate::gui::mint_text_button("Move files…"),
+                        )
+                            .on_hover_text("Move local PAK and ZIP files from all profiles and groups into the configured local mods folder, and update their file references.")
+                            .on_disabled_hover_text("Configure a local mods folder and wait for active operations to finish.")
+                            .clicked()
+                        {
+                            consolidate = true;
+                        }
                         ui.end_row();
 
 
@@ -343,6 +371,17 @@ impl App {
                         }
                         ui.end_row();
 
+
+                        ui.label("Archive unused mods on Update cache:");
+                        let config = &mut self.state.config;
+                        if ui
+                            .add(toggle_switch(&mut config.archive_unused_on_update))
+                            .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
+                            .changed()
+                        {
+                            config.save().unwrap();
+                        }
+                        ui.end_row();
                         ui.label("Elytras PAK fix recommendations:");
                         let config = &mut self.state.config;
                         if ui
@@ -355,17 +394,6 @@ impl App {
                                 self.status_state.last_action = Some(LastAction::failure(format!("Could not save PAK fix recommendation setting: {error}")));
                             }
                             ui.ctx().request_repaint();
-                        }
-                        ui.end_row();
-
-                        ui.label("Archive unused mods on Update cache:");
-                        let config = &mut self.state.config;
-                        if ui
-                            .add(toggle_switch(&mut config.archive_unused_on_update))
-                            .on_hover_text("Before updating, move the cached entries of mods no profile or group uses into deprecated_mods.json. Their downloads stay on disk, but adding such a mod back downloads it again. Off: every cached mod is kept and refreshed.")
-                            .changed()
-                        {
-                            config.save().unwrap();
                         }
                         ui.end_row();
 
@@ -433,6 +461,14 @@ impl App {
         }
         if rescan_folder {
             folder_import::reset_schedule(self);
+        }
+        if consolidate
+            && self
+                .settings_window
+                .as_ref()
+                .is_some_and(|window| window.local_mod_folder_err.is_none())
+        {
+            super::consolidation::start(self, ctx);
         }
     }
 }
