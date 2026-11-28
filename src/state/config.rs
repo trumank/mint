@@ -124,6 +124,9 @@ pub struct Config {
     /// Native Lua binary patches are explicitly opt-in, including for existing configs.
     #[serde(default)]
     pub bitfix_enabled: bool,
+    /// Open a separate Windows console for GUI launches, on the next restart.
+    #[serde(default)]
+    pub show_startup_console: bool,
     /// Stop Update cache when a mod can't be refreshed for a reason that may
     /// pass (network, rate limit, auth) instead of warning and keeping its
     /// cached version. Mods mod.io has removed never stop it.
@@ -217,6 +220,7 @@ impl Default for Config!["0.0.0"] {
             show_changelog: true,
             bundled_crash_reporter: true,
             bitfix_enabled: false,
+            show_startup_console: false,
             strict_cache_update: false,
             archive_unused_on_update: false,
             elytras_pak_fix_recommendations: false,
@@ -245,6 +249,20 @@ mod state_config_save_failure_tests {
         legacy.as_object_mut().unwrap().remove("bitfix_enabled");
         let loaded: Config!["0.0.0"] = serde_json::from_value(legacy).unwrap();
         assert!(!loaded.bitfix_enabled);
+    }
+
+    #[test]
+    fn startup_console_is_opt_in_and_persisted() {
+        let mut config = VersionAnnotatedConfig::default();
+        assert!(!config.show_startup_console);
+        let mut old = serde_json::to_value(&config).unwrap();
+        old.as_object_mut().unwrap().remove("show_startup_console");
+        let old: VersionAnnotatedConfig = serde_json::from_value(old).unwrap();
+        assert!(!old.show_startup_console);
+        config.show_startup_console = true;
+        let loaded: VersionAnnotatedConfig =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert!(loaded.show_startup_console);
     }
 
     #[test]

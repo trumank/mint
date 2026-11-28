@@ -1,5 +1,10 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+
+#[cfg(windows)]
+mod startup_console;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
@@ -96,15 +101,42 @@ struct Args {
 }
 
 fn main() -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        // Try to enable ANSI code support on Windows 10 for console. If it fails, then whatever
-        // *shrugs*.
-        let _res = ansi_term::enable_ansi_support();
-    }
-
+    #[cfg(windows)]
+    let args = Args::try_parse().unwrap_or_else(|error| {
+        startup_console::attach_parent();
+        error.exit()
+    });
+    #[cfg(not(windows))]
     let args = Args::parse();
 
+    #[cfg(windows)]
+    let cli = matches!(
+        &args.action,
+        Some(Action::Integrate(_) | Action::Profile(_) | Action::Lint(_))
+    );
+    #[cfg(windows)]
+    if cli {
+        startup_console::attach_parent();
+    }
+
+    #[cfg(windows)]
+    {
+        let result = run(args);
+        if !cli && let Err(error) = &result {
+            // Startup errors must remain visible even without a console.
+            let _ = rfd::MessageDialog::new()
+                .set_title("Mintfixed error")
+                .set_description(format!("{error:#}"))
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    run(args)
+}
+
+fn run(args: Args) -> Result<()> {
     let mut dirs = args
         .appdata
         .as_ref()
@@ -114,7 +146,17 @@ fn main() -> Result<()> {
     unsafe { std::env::set_var("RUST_BACKTRACE", "1") };
 
     mint::appdata_location::activate(&mut dirs, args.appdata.is_some())?;
+    #[cfg(windows)]
+    let console_error = if matches!(&args.action, None | Some(Action::Launch(_))) {
+        startup_console::open_if_enabled(&dirs.config_dir).err()
+    } else {
+        None
+    };
     let _guard = mint_lib::setup_logging(dirs.data_dir.join("mint.log"), "mint")?;
+    #[cfg(windows)]
+    if let Some(error) = console_error {
+        tracing::warn!(%error, "could not open startup console");
+    }
     debug!("logging setup complete");
     info!("version: {}", mint_lib::built_info::version());
     info!(

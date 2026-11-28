@@ -308,6 +308,23 @@ impl App {
                         });
                         ui.end_row();
 
+                        #[cfg(windows)]
+                        {
+                            ui.label("Show startup console:");
+                            let config = &mut self.state.config;
+                            if ui
+                                .add(toggle_switch(&mut config.show_startup_console))
+                                .on_hover_text("Show a separate console window with live diagnostic output when Mintfixed starts. Applies after restarting Mintfixed. Logs are saved even when this is disabled.")
+                                .changed()
+                            {
+                                if let Err(error) = config.save() {
+                                    config.show_startup_console = !config.show_startup_console;
+                                    self.status_state.last_action = Some(LastAction::failure(format!("Could not save startup console setting: {error}")));
+                                }
+                            }
+                            ui.end_row();
+                        }
+
                         ui.label("Bundled crash reporter:");
                         let config = &mut self.state.config;
                         if ui

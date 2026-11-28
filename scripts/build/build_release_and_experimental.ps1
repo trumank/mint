@@ -61,7 +61,8 @@ try {
         if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
             throw "Missing previously compiled executable: $binary"
         }
-        $versionLines = @(& $binary --version)
+        # Explicit pipeline waits for the GUI-subsystem executable and captures stdout.
+        $versionLines = @(& $binary --version | ForEach-Object { $_ })
         Assert-Success 'Reading executable version'
         $actualVersion = if ($versionLines.Count -eq 1) { ([string]$versionLines[0]).Trim() } else { '' }
         $expectedVersion = if ($Tag -match '^mintfixed_(.+)$') {
