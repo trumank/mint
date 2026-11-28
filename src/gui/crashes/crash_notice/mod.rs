@@ -225,22 +225,6 @@ fn format_report_timestamp(name: &str) -> Option<String> {
     ))
 }
 
-// Open text reports with a known text editor on Windows. Using the system
-// default file association can fail if .txt has a broken handler.
-fn open_report(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("notepad.exe")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        opener::open(path).map_err(|error| std::io::Error::other(error.to_string()))
-    }
-}
-
 pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>) {
     let Some(crash) = recent.as_mut() else {
         return;
@@ -287,13 +271,13 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                 .link(crash.name.as_str())
                 .on_hover_text(crash.path.display().to_string())
                 .clicked()
-                && let Err(e) = open_report(&crash.path)
+                && let Err(e) = opener::open(&crash.path)
             {
                 crash.open_error = Some(format!("Could not open report: {e}"));
             }
             ui.horizontal(|ui| {
                 if ui.button("Open report").clicked()
-                    && let Err(e) = open_report(&crash.path)
+                    && let Err(e) = opener::open(&crash.path)
                 {
                     crash.open_error = Some(format!("Could not open report: {e}"));
                 }

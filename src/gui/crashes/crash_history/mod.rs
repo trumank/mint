@@ -253,7 +253,7 @@ impl CrashHistory {
                                                     );
                                                 }
                                                 if ui.button("Open report").clicked()
-                                                    && let Err(error) = open_report(&report.path)
+                                                    && let Err(error) = opener::open(&report.path)
                                                 {
                                                     self.error = Some(format!(
                                                         "Could not open {}: {error}",
@@ -473,21 +473,6 @@ fn classify_report(path: &Path) -> Option<ReportKind> {
     } else {
         // Unknown report types are not eligible for permanent deletion.
         None
-    }
-}
-
-fn open_report(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        // Avoid relying on the user's .txt association (which can be broken).
-        std::process::Command::new("notepad.exe")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        opener::open(path).map_err(|error| std::io::Error::other(error.to_string()))
     }
 }
 

@@ -430,12 +430,7 @@ fn path_menu_entry(ui: &mut egui::Ui, label: &str, path: &std::path::Path, direc
         .on_disabled_hover_text(format!("Not available: {path_text}"));
 
     if response.clicked() {
-        let result = if directory {
-            opener::open(path).map_err(|error| std::io::Error::other(error.to_string()))
-        } else {
-            open_log_file(path)
-        };
-        if let Err(error) = result {
+        if let Err(error) = opener::open(path) {
             tracing::warn!("Could not open {}: {error}", path.display());
         }
     }
@@ -448,21 +443,6 @@ fn path_menu_entry(ui: &mut egui::Ui, label: &str, path: &std::path::Path, direc
         ui.ctx().copy_text(path_text);
     }
     ui.end_row();
-}
-
-fn open_log_file(path: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        // .log, .txt, and .json do not always have working associations.
-        std::process::Command::new("notepad.exe")
-            .arg(path)
-            .spawn()
-            .map(|_| ())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        opener::open(path).map_err(|error| std::io::Error::other(error.to_string()))
-    }
 }
 
 // Find the most recently *created* lint report, regardless of profile name.
