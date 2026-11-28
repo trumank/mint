@@ -2,7 +2,9 @@
 use super::*;
 
 mod auto_scroll;
+mod external_file;
 mod file_drop;
+mod file_position;
 mod local_file;
 mod model;
 mod movement;
@@ -10,7 +12,9 @@ mod multi_select;
 mod row_target;
 
 pub(in crate::gui) use auto_scroll::{auto_scroll, hover_open};
+pub(in crate::gui) use external_file::{external_file_drag, update_external_file_drag};
 pub(in crate::gui) use file_drop::{GroupDestination, add_files, drop_files};
+pub(in crate::gui) use file_position::GroupFilePosition;
 pub(in crate::gui) use model::{Drag, Target};
 pub(in crate::gui) use row_target::row_target;
 

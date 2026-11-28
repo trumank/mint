@@ -296,7 +296,7 @@ impl App {
                     && self.install_state.integrate_rid.is_none()
                     && self.install_state.update_rid.is_none()
                 {
-                    if let Some((group, prepend)) = &file_group {
+                    if let Some((group, position)) = &file_group {
                         let paths = i
                             .raw
                             .dropped_files
@@ -308,7 +308,7 @@ impl App {
                             ctx,
                             profile.clone(),
                             group.clone(),
-                            *prepend,
+                            position.clone(),
                             paths,
                         );
                     } else {

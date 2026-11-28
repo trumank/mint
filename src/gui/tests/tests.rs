@@ -571,7 +571,7 @@ fn dropping_files_on_closed_group_prepends_batch_and_opens_it() {
         &mut test.app,
         "default".into(),
         "Tools".into(),
-        true,
+        group_controls::GroupFilePosition::Start,
         Ok(vec![a.clone(), b.clone()]),
     );
     let mods = &test.app.state.mod_data.groups["Tools"].mods;

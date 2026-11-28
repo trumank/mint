@@ -6,7 +6,7 @@ impl App {
         &mut self,
         ui: &mut Ui,
         profile: &str,
-    ) -> Option<(String, bool)> {
+    ) -> Option<(String, group_controls::GroupFilePosition)> {
         if egui::DragAndDrop::payload::<Drag>(ui.ctx()).is_some() {
             ui.style_mut().interaction.selectable_labels = false;
         }
@@ -134,7 +134,7 @@ impl App {
             btn_remove: Option<(Option<String>, usize)>,
             add_deps: Option<Vec<ModSpecification>>,
             drag: Option<(Drag, Target)>,
-            file_group: Option<(String, bool)>,
+            file_group: Option<(String, group_controls::GroupFilePosition)>,
         }
         let mut ctx = Ctx {
             needs_save: false,

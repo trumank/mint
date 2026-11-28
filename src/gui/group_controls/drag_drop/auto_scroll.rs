@@ -35,8 +35,10 @@ pub(in crate::gui) fn hover_open(
     let internal = manual
         && egui::DragAndDrop::payload::<Drag>(ui.ctx())
             .is_some_and(|drag| !drag.is_group && drag.profile == profile);
-    let external = ui.input(|i| !i.raw.hovered_files.is_empty());
-    let active = closed && (internal || external) && ui.rect_contains_pointer(header_drop_area);
+    let external = super::external_file_drag(ui.ctx());
+    let active = closed
+        && ((internal && ui.rect_contains_pointer(header_drop_area))
+            || (external.hovering && external.contains(ui, header_drop_area)));
     let id = header.id.with("drag-hover-open");
     let now = ui.input(|i| i.time);
     let open = ui.ctx().data_mut(|data| {
@@ -111,12 +113,26 @@ mod window_pointer {
 pub(in crate::gui) fn auto_scroll(ui: &Ui, profile: &str, manual: bool) {
     let internal = manual
         && egui::DragAndDrop::payload::<Drag>(ui.ctx()).is_some_and(|drag| drag.profile == profile);
-    let external = ui.input(|i| !i.raw.hovered_files.is_empty());
-    if !internal && !external {
+    let external = super::external_file_drag(ui.ctx());
+    if external.dropping {
+        return;
+    }
+    if !internal && !external.hovering {
         return;
     }
     // clip_rect is the visible part of the scroll area, not its full content.
     let view = ui.clip_rect();
+    if external.hovering {
+        // Unlike internal drags, do not scroll outside the visible list.
+        let dt = ui.input(|i| i.stable_dt);
+        if let Some(pos) = external.pointer.filter(|pos| view.contains(*pos)) {
+            let delta = edge_scroll_delta(view, pos, dt);
+            if delta != 0.0 {
+                ui.scroll_with_delta(egui::vec2(0.0, delta));
+            }
+        }
+        return;
+    }
     let (hover, dragging, focused, dt, _scale) = ui.input(|i| {
         (
             i.pointer.hover_pos(),

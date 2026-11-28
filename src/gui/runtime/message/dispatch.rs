@@ -24,7 +24,7 @@ pub struct MessageHandle<S> {
 pub enum Message {
     GroupFiles {
         target: crate::gui::group_controls::GroupDestination,
-        prepend: bool,
+        position: crate::gui::group_controls::GroupFilePosition,
         files: Result<Vec<ModSpecification>, String>,
     },
     ResolveMods(ResolveMods),
@@ -51,13 +51,13 @@ impl Message {
         match self {
             Self::GroupFiles {
                 target,
-                prepend,
+                position,
                 files,
             } => {
                 app.pending_group_files = app.pending_group_files.saturating_sub(1);
                 match target.resolve(&app.state.mod_data) {
                     Some((profile, group)) => {
-                        crate::gui::group_controls::add_files(app, profile, group, prepend, files)
+                        crate::gui::group_controls::add_files(app, profile, group, position, files)
                     }
                     None => {
                         app.status_state.last_action = Some(LastAction::failure(

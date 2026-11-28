@@ -189,6 +189,7 @@
                                     sorting_config.as_ref(),
                                     |spec| self.state.store.get_mod_info(spec),
                                 );
+                                let external_drag = group_controls::external_file_drag(ui.ctx());
                                 for (visual_index, index) in order.into_iter().enumerate() {
                                     if bitfix_menu::is_lua_spec(&group.mods[index].spec) {
                                         continue;
@@ -244,6 +245,15 @@ ui.push_id(("group", group_name.as_str(), index), |ui| {
                                     }
                                     if sorting_config.is_none() {
                                         group_controls::row_target(ui, &member.response, &mut ctx.drag, Some(group_name), index);
+                                        if external_drag.hovering || external_drag.dropping {
+                                            group_drop_target::render_external_member_target(
+                                                ui,
+                                                &member.response,
+                                                group_name,
+                                                &group.mods[index].id,
+                                                &mut ctx.file_group,
+                                            );
+                                        }
                                     }
                                 }
                             });

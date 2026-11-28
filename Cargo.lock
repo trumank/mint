@@ -3275,6 +3275,7 @@ dependencies = [
  "path-slash",
  "postcard",
  "rand 0.8.5",
+ "raw-window-handle",
  "rayon",
  "regex",
  "repak",

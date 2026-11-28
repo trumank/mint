@@ -1,5 +1,7 @@
 use super::*;
 
+use super::GroupFilePosition;
+
 /// Capture object identities, never fall back to a newly-created namesake.
 #[derive(Debug)]
 pub(in crate::gui) struct GroupDestination {
@@ -37,12 +39,48 @@ impl GroupDestination {
     }
 }
 
+/// Validate exactly the PAK that integration will read, but keep the original
+/// archive path as the local mod specification.
+fn local_mod_spec(path: PathBuf) -> Result<ModSpecification, String> {
+    let ext = path.extension();
+    let is_pak = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("pak"));
+    let is_zip = ext.is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    if !is_pak && !is_zip {
+        return Err(format!("Expected a .pak or .zip file: {}", path.display()));
+    }
+
+    let file = fs_err::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if is_zip {
+        let source = crate::integrate::PakSource::open(file)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if source.selected_member().is_none() {
+            return Err(format!(
+                "Expected a ZIP archive containing a .pak file: {}",
+                path.display()
+            ));
+        }
+        repak::PakBuilder::new()
+            .reader(&mut source.reader())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    } else {
+        repak::PakBuilder::new()
+            .reader(&mut std::io::BufReader::new(file))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+
+    let path = path
+        .into_os_string()
+        .into_string()
+        .map_err(|_| "Unsupported file path".to_string())?;
+    Ok(ModSpecification::new(path))
+}
+
 pub(in crate::gui) fn drop_files(
     app: &mut App,
     ctx: &egui::Context,
     profile: String,
     group: String,
-    prepend: bool,
+    position: GroupFilePosition,
     paths: Vec<PathBuf>,
 ) {
     if paths.iter().any(|path| {
@@ -69,29 +107,10 @@ pub(in crate::gui) fn drop_files(
         let files = tokio::task::spawn_blocking(move || {
             let mut specs = Vec::new();
             for path in paths {
-                let ext = path.extension().and_then(|ext| ext.to_str());
-                if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("lua")) {
-                    // A bitfix patch: installed beside the game exe, not packed.
-                } else if ext.is_some_and(|ext| ext.eq_ignore_ascii_case("pak")) {
-                    let file = std::fs::File::open(&path)
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                    repak::PakBuilder::new()
-                        .reader(&mut std::io::BufReader::new(file))
-                        .map_err(|e| format!("{}: {e}", path.display()))?;
-                } else {
-                    return Err(format!(
-                        "Expected a .pak or bitfix .lua file: {}",
-                        path.display()
-                    ));
-                }
-                let path = path
-                    .into_os_string()
-                    .into_string()
-                    .map_err(|_| "Unsupported file path".to_string())?;
-                specs.push(ModSpecification::new(path));
+                specs.push(local_mod_spec(path)?);
             }
             if specs.is_empty() {
-                return Err("No local .pak or .lua files in the drop".into());
+                return Err("No local .pak or .zip files in the drop".into());
             }
             identity_specs.extend(specs.iter().cloned());
             store.refresh_local_files(&identity_specs);
@@ -102,7 +121,7 @@ pub(in crate::gui) fn drop_files(
         if tx
             .send(message::Message::GroupFiles {
                 target,
-                prepend,
+                position,
                 files,
             })
             .await
@@ -117,7 +136,7 @@ pub(in crate::gui) fn add_files(
     app: &mut App,
     profile: String,
     group: String,
-    prepend: bool,
+    position: GroupFilePosition,
     files: Result<Vec<ModSpecification>, String>,
 ) {
     let result = files.and_then(|files| {
@@ -146,7 +165,9 @@ pub(in crate::gui) fn add_files(
                 return Err(format!("{} is already in the group or drop", spec.url));
             }
         }
-        let slot = if prepend { 0 } else { target.mods.len() };
+        let slot = position
+            .slot(target.mods.iter().map(|mc| mc.id.as_str()))
+            .ok_or("Addition cancelled: the original insertion anchor no longer exists.")?;
         target.mods.splice(
             slot..slot,
             files.into_iter().map(|spec| ModConfig {
@@ -168,4 +189,84 @@ pub(in crate::gui) fn add_files(
         Ok(message) => LastAction::success(message),
         Err(message) => LastAction::failure(message),
     });
+}
+
+#[cfg(test)]
+mod group_file_drop_tests {
+    use super::*;
+    use std::io::Write as _;
+
+    fn make_pak() -> Vec<u8> {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        let mut pak = repak::PakBuilder::new().writer(
+            &mut file,
+            repak::Version::V11,
+            "../../../".into(),
+            None,
+        );
+        pak.write_file("FSD/a.uasset", false, b"asset").unwrap();
+        pak.write_index().unwrap();
+        std::fs::read(file.path()).unwrap()
+    }
+
+    fn write_zip(path: &std::path::Path, member: &str, bytes: &[u8]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file(member, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(bytes).unwrap();
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn group_drop_accepts_pak_and_zip_and_preserves_original_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = make_pak();
+        let pak_path = dir.path().join("mod.PAK");
+        std::fs::write(&pak_path, &bytes).unwrap();
+        let zip_path = dir.path().join("mod.pak.zip");
+        write_zip(&zip_path, "mod.pak", &bytes);
+        let nested_zip_path = dir.path().join("nested.ZIP");
+        write_zip(&nested_zip_path, "folder/mod.pak", &bytes);
+
+        for path in [pak_path, zip_path, nested_zip_path] {
+            let spec = local_mod_spec(path.clone()).unwrap();
+            assert_eq!(spec.url.as_str(), path.to_str().unwrap());
+        }
+    }
+
+    #[test]
+    fn group_drop_rejects_invalid_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.zip");
+        let no_pak = dir.path().join("no_pak.zip");
+        write_zip(&no_pak, "readme.txt", b"text");
+        let invalid_pak = dir.path().join("invalid_pak.zip");
+        write_zip(&invalid_pak, "mod.pak", b"not a pak");
+        let malformed_zip = dir.path().join("malformed.zip");
+        std::fs::write(&malformed_zip, b"not a zip").unwrap();
+        let renamed_pak = dir.path().join("renamed.zip");
+        std::fs::write(&renamed_pak, make_pak()).unwrap();
+        let invalid_raw = dir.path().join("invalid.pak");
+        std::fs::write(&invalid_raw, b"not a pak").unwrap();
+        let unsupported = dir.path().join("unsupported.txt");
+        std::fs::write(&unsupported, make_pak()).unwrap();
+
+        for path in [
+            missing,
+            no_pak,
+            invalid_pak,
+            malformed_zip,
+            renamed_pak,
+            invalid_raw,
+            unsupported,
+        ] {
+            assert!(
+                local_mod_spec(path.clone()).is_err(),
+                "accepted {}",
+                path.display()
+            );
+        }
+    }
 }

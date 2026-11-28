@@ -8,6 +8,7 @@ use crate::state::attach_group as attach;
 mod management;
 
 pub(super) use drag_drop::{
-    Drag, GroupDestination, Target, add_files, auto_scroll, drop_files, hover_open, row_target,
+    Drag, GroupDestination, GroupFilePosition, Target, add_files, auto_scroll, drop_files,
+    external_file_drag, hover_open, row_target, update_external_file_drag,
 };
 pub(super) use management::{controls, remove_group_member};

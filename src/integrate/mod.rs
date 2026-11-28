@@ -19,6 +19,7 @@ use self::asset_paths::supported_registry_asset_path;
 use self::assets::{collect_dir_files, format_soft_class};
 pub use self::orchestration::integrate;
 pub(crate) use self::orchestration::integrate_with_report;
+pub(crate) use self::pak_reader::PakSource;
 use self::patches::{
     SPAWN_MODS_PATH, hook_pcb, patch, patch_modding_tab, patch_modding_tab_item,
     patch_server_list_entry, patch_spawn_mods,
