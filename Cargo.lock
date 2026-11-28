@@ -3301,6 +3301,7 @@ dependencies = [
  "unreal_asset",
  "url",
  "windows 0.61.3",
+ "x11-dl",
  "zip",
 ]
 

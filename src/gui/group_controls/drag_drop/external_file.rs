@@ -55,7 +55,7 @@ pub(in crate::gui) fn update_external_file_drag(ctx: &egui::Context, frame: &efr
     let id = sample_id(ctx);
     ctx.data_mut(|data| data.insert_temp(id, sample));
     if hovering {
-        // Winit's Windows DragOver does not emit cursor movement.
+        // Winit's Windows and X11 file drags do not emit cursor movement.
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 }
@@ -96,7 +96,62 @@ fn native_pointer(ctx: &egui::Context, frame: &eframe::Frame) -> Option<egui::Po
     Some(egui::pos2(point.x as f32 / scale, point.y as f32 / scale))
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn native_pointer(ctx: &egui::Context, frame: &eframe::Frame) -> Option<egui::Pos2> {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+
+    let window_handle = frame.window_handle().ok()?;
+    match window_handle.as_raw() {
+        RawWindowHandle::Xlib(window) => {
+            let display_handle = frame.display_handle().ok()?;
+            let RawDisplayHandle::Xlib(display) = display_handle.as_raw() else {
+                return None;
+            };
+            let display = display.display?;
+            // Reuse Winit's live Xlib connection. X11 and XWayland expose the same handles.
+            // Cache the dynamically loaded functions, not the borrowed display pointer.
+            thread_local! {
+                static XLIB: Option<x11_dl::xlib::Xlib> = x11_dl::xlib::Xlib::open().ok();
+            }
+            XLIB.with(|xlib| {
+                let xlib = xlib.as_ref()?;
+                let (mut root, mut child) = (0, 0);
+                let (mut root_x, mut root_y, mut x, mut y) = (0, 0, 0, 0);
+                let mut mask = 0;
+                // SAFETY: the display and window handles belong to the live frame;
+                // all output pointers are valid for this synchronous query on the UI thread.
+                let same_screen = unsafe {
+                    (xlib.XQueryPointer)(
+                        display.as_ptr().cast(),
+                        window.window,
+                        &mut root,
+                        &mut child,
+                        &mut root_x,
+                        &mut root_y,
+                        &mut x,
+                        &mut y,
+                        &mut mask,
+                    )
+                };
+                // Never substitute stale egui coordinates when an X11 query fails.
+                x11_pointer_to_points(same_screen != 0, x, y, ctx.pixels_per_point())
+            })
+        }
+        // Native Wayland does not permit global pointer queries. Winit 0.30
+        // also does not deliver Wayland file drops; retain the event-based fallback.
+        _ => ctx.input(|i| i.pointer.interact_pos()),
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn x11_pointer_to_points(same_screen: bool, x: i32, y: i32, scale: f32) -> Option<egui::Pos2> {
+    if !same_screen || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    Some(egui::pos2(x as f32 / scale, y as f32 / scale))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
 fn native_pointer(ctx: &egui::Context, _frame: &eframe::Frame) -> Option<egui::Pos2> {
     ctx.input(|i| i.pointer.interact_pos())
 }
@@ -124,6 +179,25 @@ mod external_file_drag_tests {
         raw.hovered_files.push(egui::HoveredFile::default());
         raw.dropped_files.push(egui::DroppedFile::default());
         assert_eq!(drag_flags(&raw), (false, true));
+    }
+
+    #[test]
+    fn x11_pointer_uses_window_relative_physical_pixels() {
+        assert_eq!(
+            x11_pointer_to_points(true, 300, 150, 1.5),
+            Some(egui::pos2(200.0, 100.0))
+        );
+        assert_eq!(
+            x11_pointer_to_points(true, -20, 40, 2.0),
+            Some(egui::pos2(-10.0, 20.0))
+        );
+    }
+
+    #[test]
+    fn x11_pointer_rejects_failed_query_or_invalid_scale() {
+        assert_eq!(x11_pointer_to_points(false, 300, 150, 1.5), None);
+        assert_eq!(x11_pointer_to_points(true, 300, 150, 0.0), None);
+        assert_eq!(x11_pointer_to_points(true, 300, 150, f32::NAN), None);
     }
 
     #[test]
