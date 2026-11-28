@@ -29,10 +29,10 @@ pub(super) fn show(ctx: &egui::Context) {
     }
 
     let screen = ctx.screen_rect();
-    let width = (screen.width() - 52.0).clamp(120.0, 416.0);
+    let width = (screen.width() - 52.0).clamp(120.0, 400.0);
     let height = (screen.height() - 88.0).max(60.0);
     let frame = egui::Frame::window(&ctx.style())
-        .inner_margin(egui::Margin::symmetric(12, 10))
+        .inner_margin(egui::Margin::symmetric(6, 5))
         .corner_radius(egui::CornerRadius::same(8));
     egui::Window::new("Help & Support")
         .id(egui::Id::new("mintfixed_help_window"))
@@ -40,7 +40,7 @@ pub(super) fn show(ctx: &egui::Context) {
         .default_width(width)
         .min_width(width)
         .max_width(width)
-        .default_pos(screen.center() - egui::vec2(width / 2.0 + 12.0, height.min(390.0) / 2.0))
+        .default_pos(screen.center() - egui::vec2(width / 2.0 + 6.0, height.min(390.0) / 2.0))
         .frame(frame)
         .title_bar(false)
         .resizable(false)
@@ -54,10 +54,15 @@ pub(super) fn show(ctx: &egui::Context) {
             if help_header(ui, colors) {
                 open = false;
             }
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             ui.separator();
-            ui.add_space(3.0);
+            ui.add_space(2.0);
             let header_height = ui.cursor().top() - header_top;
+            // Keep the scrollbar outside the action rows, including on hover.
+            let scroll = &mut ui.spacing_mut().scroll;
+            scroll.floating = false;
+            scroll.bar_width = 6.0;
+            scroll.bar_inner_margin = 4.0;
             egui::ScrollArea::vertical()
                 .max_height((height - header_height).max(32.0))
                 .auto_shrink([false, true])
@@ -154,7 +159,7 @@ fn help_header(ui: &mut egui::Ui, colors: HelpColors) -> bool {
         text_width,
     );
     let text_height = title.size().y + 1.0 + subtitle.size().y;
-    let height = (text_height + 4.0).max(32.0);
+    let height = (text_height + 2.0).max(30.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
     let x = rect.left() + 4.0;
     let y = rect.center().y - text_height / 2.0;
