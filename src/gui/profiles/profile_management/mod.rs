@@ -39,7 +39,7 @@ pub(in crate::gui) fn ui<E, N>(
 {
     let response = ui
         .add(crate::gui::mint_text_button("Profile Management"))
-        .on_hover_text("Create, rename, duplicate, copy, import or delete a profile");
+        .on_hover_text("Create, rename, duplicate, export, import or delete mod profiles");
     let popup_id = ui.make_persistent_id(format!("manage-{name}"));
     let state_id = popup_id.with("fields");
     let mut editor: ProfileManagementEditor =

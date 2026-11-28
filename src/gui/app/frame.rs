@@ -10,6 +10,8 @@ impl eframe::App for App {
         self.frame_toolbar(ctx);
         self.frame_status_details(ctx);
         self.frame_main_panel(ctx);
+        super::help_window::show(ctx);
+        self.show_logs_diagnostics(ctx);
         if !self.pak_fix_downloading() {
             self.show_group_mod_removal_confirmation(ctx);
         }

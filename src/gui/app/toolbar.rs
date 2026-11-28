@@ -5,6 +5,8 @@ impl App {
     pub(in crate::gui) fn frame_toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("bottom_panel").show(ctx, |ui| {
             ui.horizontal(|ui| {
+                // Tighten button gaps without changing the two toolbar groups.
+                ui.spacing_mut().item_spacing.x = 4.0;
                 // Keep launching DRG next to the Crash Logger on the left.
                 ui.add_enabled_ui(
                     !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()
@@ -43,6 +45,7 @@ impl App {
                         }
                     },
                 );
+                super::help_window::toolbar_button(ui);
                 if crash_history::toolbar_button(ui) {
                     self.crash_history.open(&self.state);
                 }
@@ -58,7 +61,9 @@ impl App {
                         && self.state.config.drg_pak_path.is_some(),
                     |ui| {
                         ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let mut button = ui.add(crate::gui::mint_text_button("Install mods"));
+                            let mut button = ui
+                                .add(crate::gui::mint_text_button("Install mods"))
+                                .on_hover_text("Install all enabled mods in the active profile");
                             if self.state.config.drg_pak_path.is_none() {
                                 button = button.on_disabled_hover_text(
                                     "DRG install not found. Configure it in the settings menu.",
@@ -95,7 +100,9 @@ impl App {
                         });
 
                         ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let mut button = ui.add(crate::gui::mint_text_button("Uninstall mods"));
+                            let mut button = ui
+                                .add(crate::gui::mint_text_button("Uninstall mods"))
+                                .on_hover_text("Remove installed mods from the game");
                             if self.state.config.drg_pak_path.is_none() {
                                 button = button.on_disabled_hover_text(
                                     "DRG install not found. Configure it in the settings menu.",
@@ -136,7 +143,7 @@ impl App {
                         if ui
                             .add(crate::gui::mint_text_button("Update cache"))
                             .on_hover_text(
-                                "Checks every cached mod for updates, then installs the active profile",
+                                "Check cached mods for updates, then install the active profile",
                             )
                             .clicked()
                         {

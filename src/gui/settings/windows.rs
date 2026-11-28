@@ -231,36 +231,7 @@ impl App {
                             &logs_button,
                             egui::popup::PopupCloseBehavior::CloseOnClickOutside,
                             |ui| {
-                                egui::Grid::new("settings_log_shortcuts_grid")
-                                    .num_columns(2)
-                                    .show(ui, |ui| {
-                                        path_menu_entry(ui, "mint.log", &data_dir.join("mint.log"), false);
-                                        if let Some(installation) = &installation {
-                                            let bin = installation.binaries_directory();
-                                            let logs = installation.root.join("Saved").join("Logs");
-                                            let reporter = bin.join("mintfixed-bpcrash");
-                                            path_menu_entry(ui, "FSD.log", &logs.join("FSD.log"), false);
-                                            path_menu_entry(ui, "mint_hook.log", &bin.join("mint_hook.log"), false);
-                                            path_menu_entry(ui, "bpcrash-loader.log", &reporter.join("bpcrash-loader.log"), false);
-                                            path_menu_entry(ui, "bpcrash_status.txt", &reporter.join("bpcrash_status.txt"), false);
-                                            path_menu_entry(ui, "crash_context.json", &reporter.join("crash_context.json"), false);
-                                        }
-                                        path_menu_entry(ui, "mod_data.json", &config_dir.join("mod_data.json"), false);
-                                        path_menu_entry(ui, "cache.json", &cache_dir.join("cache.json"), false);
-                                        path_menu_entry(ui, "deprecated_mods.json", &cache_dir.join("deprecated_mods.json"), false);
-                                        // settings_lint_exports_v8: most recent completed lint run across profiles.
-                                        if let Some(report) = latest_lint_report(&data_dir.join("lint-reports")) {
-                                            path_menu_entry(ui, "lint_*.txt", &report, false);
-                                        } else {
-                                            ui.add_enabled(false, crate::gui::mint_text_button("lint_*.txt"))
-                                                .on_disabled_hover_text("No saved lint reports yet");
-                                            ui.end_row();
-                                        }
-                                        if installation.is_none() {
-                                            ui.label("Configure a DRG pak to show game files");
-                                            ui.end_row();
-                                        }
-                                    });
+                                logs_diagnostics_grid(ui, &self.state);
                             },
                         );
                         ui.end_row();
@@ -464,6 +435,104 @@ impl App {
             folder_import::reset_schedule(self);
         }
     }
+}
+
+fn logs_diagnostics_id() -> egui::Id {
+    egui::Id::new("mintfixed_logs_diagnostics_open")
+}
+
+pub(in crate::gui) fn request_logs_diagnostics(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.insert_temp(logs_diagnostics_id(), true));
+    ctx.request_repaint();
+}
+
+impl App {
+    pub(in crate::gui) fn show_logs_diagnostics(&self, ctx: &egui::Context) {
+        let mut open = ctx.data(|data| {
+            data.get_temp::<bool>(logs_diagnostics_id())
+                .unwrap_or(false)
+        });
+        if !open {
+            return;
+        }
+        egui::Window::new("Logs & diagnostics")
+            .id(egui::Id::new("mintfixed_logs_diagnostics_window"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.screen_rect().height() - 100.0).max(60.0))
+                    .show(ui, |ui| logs_diagnostics_grid(ui, &self.state));
+            });
+        ctx.data_mut(|data| data.insert_temp(logs_diagnostics_id(), open));
+    }
+}
+
+fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
+    let config_dir = &state.dirs.config_dir;
+    let cache_dir = &state.dirs.cache_dir;
+    let data_dir = &state.dirs.data_dir;
+    let installation = state
+        .config
+        .drg_pak_path
+        .as_deref()
+        .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok());
+    egui::Grid::new("settings_log_shortcuts_grid")
+        .num_columns(2)
+        .show(ui, |ui| {
+            path_menu_entry(ui, "mint.log", &data_dir.join("mint.log"), false);
+            if let Some(installation) = &installation {
+                let bin = installation.binaries_directory();
+                let logs = installation.root.join("Saved").join("Logs");
+                let reporter = bin.join("mintfixed-bpcrash");
+                path_menu_entry(ui, "FSD.log", &logs.join("FSD.log"), false);
+                path_menu_entry(ui, "mint_hook.log", &bin.join("mint_hook.log"), false);
+                path_menu_entry(
+                    ui,
+                    "bpcrash-loader.log",
+                    &reporter.join("bpcrash-loader.log"),
+                    false,
+                );
+                path_menu_entry(
+                    ui,
+                    "bpcrash_status.txt",
+                    &reporter.join("bpcrash_status.txt"),
+                    false,
+                );
+                path_menu_entry(
+                    ui,
+                    "crash_context.json",
+                    &reporter.join("crash_context.json"),
+                    false,
+                );
+            }
+            path_menu_entry(
+                ui,
+                "mod_data.json",
+                &config_dir.join("mod_data.json"),
+                false,
+            );
+            path_menu_entry(ui, "cache.json", &cache_dir.join("cache.json"), false);
+            path_menu_entry(
+                ui,
+                "deprecated_mods.json",
+                &cache_dir.join("deprecated_mods.json"),
+                false,
+            );
+            // settings_lint_exports_v8: most recent completed lint run across profiles.
+            if let Some(report) = latest_lint_report(&data_dir.join("lint-reports")) {
+                path_menu_entry(ui, "lint_*.txt", &report, false);
+            } else {
+                ui.add_enabled(false, crate::gui::mint_text_button("lint_*.txt"))
+                    .on_disabled_hover_text("No saved lint reports yet");
+                ui.end_row();
+            }
+            if installation.is_none() {
+                ui.label("Configure a DRG pak to show game files");
+                ui.end_row();
+            }
+        });
 }
 
 // Open only existing log files. Paths can be copied even for absent files.
