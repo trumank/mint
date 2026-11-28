@@ -42,5 +42,6 @@ impl App {
         self.show_bitfix_menu(ctx);
         self.show_bitfix_conflict(ctx);
         self.show_replacement_prompt(ctx);
+        self.poll_pak_fix_download(ctx);
     }
 }

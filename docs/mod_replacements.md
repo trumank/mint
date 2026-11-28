@@ -129,3 +129,45 @@ URLs exist. Setting top-level `"enabled": false` disables every rule; setting
 - JSON rules express *dependency-warning policy*, not an in-game compatibility
   guarantee. Check mod compatibility before marking one as an alternative.
 - Do not put mod.io access tokens or other credentials in this JSON.
+
+## External PAK fix recommendations
+
+The same configuration also contains a `pak_fixes` array for version-specific
+fixes from [Elytras/drg-pakfixes](https://github.com/Elytras/drg-pakfixes).
+These are separate from dependency replacements: a patch does not satisfy a
+mod.io dependency and an existing profile is never silently rewritten.
+
+Enable **Elytras PAK fix recommendations** in Settings first. It is off by
+default, including for older config files; normal mod.io replacement rules
+are unaffected. Disabling it hides recommendations without removing installed fixes.
+
+After adding a mod, importing a group or opening an imported profile, the mod
+list shows a **Review mod fixes** button when a known version matches.
+Only regular-release fixes are recommended; experimental-only fixes are not
+shown. The dialog requires explicitly choosing an action. A configured, existing local mods folder is required. Accepting a fix downloads
+and validates its PAK immediately, saves it directly in that folder, and adds
+the local path to the profile instead of using the HTTP provider or blob cache.
+An existing identical file is reused; a different file is never overwritten.
+Local fixes do not receive automatic HTTP updates. Existing HTTP entries are
+not migrated automatically. A matching fix filename already present in the profile
+suppresses the suggestion (even if disabled); enable or reposition it manually
+if necessary. Shared group changes affect all profiles referencing the group;
+the dialog warns about this and refuses duplicates in any affected profile.
+
+Each fix has `original_name`, optional canonical mod.io `original`, `versions`
+and/or `modfiles` for exact cached mod.io versions, optional exact `aliases` for
+local or HTTP filenames, `replacement` (a direct Elytras PAK URL),
+`replacement_name`, `action` (`replace`, `patch_above`, `patch_anywhere`),
+`branch` (`release` or `experimental`), and optional `description` / `enabled`.
+Name aliases ignore case, file extension, `_P`, spaces/underscores/hyphens;
+unknown versions and unregistered filenames are deliberately not matched.
+For mod.io latest selections, cached resolved file metadata is required.
+For patch actions the original stays in place, and the fix is inserted above
+it with the original priority plus one and matching enable state. If the
+priority is already the maximum representable value, the add-on is rejected.
+A replacement preserves
+existing entry identity, priority, enable state and user metadata.
+
+There is no automatic game build detection. The bundled rules are a snapshot of the upstream README. An upstream update to an
+original mod can invalidate an installed patch: review it after updates. Consult upstream notes for
+build-specific compatibility, and update the JSON/rebuild as fixes evolve.

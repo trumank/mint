@@ -131,6 +131,9 @@ pub struct Config {
     /// mods stay cached and are refreshed best-effort like any other.
     #[serde(default)]
     pub archive_unused_on_update: bool,
+    /// Opt-in recommendations for external Elytras PAK fixes only.
+    #[serde(default)]
+    pub elytras_pak_fix_recommendations: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -212,6 +215,7 @@ impl Default for Config!["0.0.0"] {
             bundled_crash_reporter: true,
             strict_cache_update: false,
             archive_unused_on_update: false,
+            elytras_pak_fix_recommendations: false,
         }
     }
 }
@@ -227,6 +231,23 @@ impl From<&VersionAnnotatedConfig> for MetaConfig {
 #[cfg(test)]
 mod state_config_save_failure_tests {
     use super::*;
+
+    #[test]
+    fn elytras_pak_fixes_are_opt_in_and_persisted() {
+        let mut config = VersionAnnotatedConfig::default();
+        assert!(!config.elytras_pak_fix_recommendations);
+        let mut legacy = serde_json::to_value(&config).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("elytras_pak_fix_recommendations");
+        let legacy: VersionAnnotatedConfig = serde_json::from_value(legacy).unwrap();
+        assert!(!legacy.elytras_pak_fix_recommendations);
+        config.elytras_pak_fix_recommendations = true;
+        let saved: VersionAnnotatedConfig =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert!(saved.elytras_pak_fix_recommendations);
+    }
 
     #[test]
     fn failed_save_reports_exact_file_and_drop_does_not_panic() {

@@ -2,6 +2,9 @@ use crate::gui::*;
 use mint_lib::mod_replacements;
 use std::collections::HashSet;
 
+#[path = "pak_fix_recommendations.rs"]
+mod pak_fix_recommendations;
+
 #[derive(Clone, Copy)]
 enum Choice {
     UseReplacement,

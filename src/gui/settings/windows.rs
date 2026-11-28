@@ -337,6 +337,21 @@ impl App {
                         }
                         ui.end_row();
 
+                        ui.label("Elytras PAK fix recommendations:");
+                        let config = &mut self.state.config;
+                        if ui
+                            .add(toggle_switch(&mut config.elytras_pak_fix_recommendations))
+                            .on_hover_text("Suggest version-specific PAK fixes from Elytras' GitHub. Off by default. Does not affect normal mod replacements or remove installed fixes.")
+                            .changed()
+                        {
+                            if let Err(error) = config.save() {
+                                config.elytras_pak_fix_recommendations = !config.elytras_pak_fix_recommendations;
+                                self.status_state.last_action = Some(LastAction::failure(format!("Could not save PAK fix recommendation setting: {error}")));
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                        ui.end_row();
+
                         ui.label("Archive unused mods on Update cache:");
                         let config = &mut self.state.config;
                         if ui

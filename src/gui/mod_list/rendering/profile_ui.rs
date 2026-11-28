@@ -98,6 +98,8 @@ impl App {
                 }
             }
         }
+        // Scan every member, including collapsed imported groups.
+        self.show_pak_fix_recommendations(ui, profile_name);
         let revision = (
             self.state.mod_data.revision(),
             self.state.store.metadata_revision(),

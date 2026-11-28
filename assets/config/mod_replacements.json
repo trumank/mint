@@ -13,5 +13,408 @@
       "description": "Unified UI replaces ModHub while being more performant.",
       "dependency_warning": "A mod settings menu (e.g. Unified UI) is needed. Click to add the recommended replacement."
     }
+  ],
+  "pak_fixes": [
+    {
+      "original_name": "Advanced Darkness Reloaded",
+      "original": "https://mod.io/g/drg/m/advanced-darkness-reloaded",
+      "modfiles": [
+        2845447
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/AdvancedDarknessFix_P.pak",
+      "replacement_name": "Advanced Darkness Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Spreads the light scan over frames. Keep the original mod."
+    },
+    {
+      "original_name": "Customizable Ally Outlines",
+      "original": "https://mod.io/g/drg/m/customizable-ally-outlines",
+      "versions": [
+        "1.7"
+      ],
+      "aliases": [
+        "Customizable Ally Outlines 1.7",
+        "Customizable Ally Outlines v1.7",
+        "customizable-ally-outlines 1.7"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/AllyOutlinesFix_P.pak",
+      "replacement_name": "Ally Outlines Fix",
+      "action": "patch_anywhere",
+      "branch": "release",
+      "description": "Corrects teammate and resupply outlines. Keep the original mod."
+    },
+    {
+      "original_name": "Build Inspector",
+      "original": "https://mod.io/g/drg/m/build-inspector",
+      "modfiles": [
+        4191394
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/BuildInspectorFix_P.pak",
+      "replacement_name": "Build Inspector Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Avoids rebuilding unchanged rows. Keep the original mod."
+    },
+    {
+      "original_name": "Custom Difficulty 2",
+      "versions": [
+        "17",
+        "18",
+        "18f1"
+      ],
+      "aliases": [
+        "Custom Difficulty 2 17",
+        "Custom Difficulty 2 v17",
+        "Custom Difficulty 2 18",
+        "Custom Difficulty 2 v18",
+        "Custom Difficulty 2 18f1",
+        "Custom Difficulty 2 v18f1",
+        "CD2 17",
+        "CD2 18",
+        "CD2 18f1",
+        "CD2 Update 17",
+        "CD2 Update 18",
+        "CD2 Update 18f1",
+        "Custom Difficulty 2 Update 17",
+        "Custom Difficulty 2 Update 18",
+        "Custom Difficulty 2 Update 18f1"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/CD2FrozenFix_P.pak",
+      "replacement_name": "CD2 Frozen Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Restores material overrides after enemies thaw. Keep the original mod."
+    },
+    {
+      "original_name": "Custom Difficulty 2",
+      "versions": [
+        "18f1"
+      ],
+      "aliases": [
+        "Custom Difficulty 2 18f1",
+        "Custom Difficulty 2 v18f1",
+        "CD2 18f1",
+        "CD2 Update 18f1",
+        "Custom Difficulty 2 Update 18f1"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/CD2VeteranFix_P.pak",
+      "replacement_name": "CD2 Veteran Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Announces replacement enemies as spawned. Keep the original mod."
+    },
+    {
+      "original_name": "Colorful Sugar",
+      "original": "https://mod.io/g/drg/m/colorful-sugar",
+      "versions": [
+        "1.0.2"
+      ],
+      "aliases": [
+        "Colorful Sugar 1.0.2",
+        "Colorful Sugar v1.0.2",
+        "colorful-sugar 1.0.2"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/ColorfulSugarFix_P.pak",
+      "replacement_name": "Colorful Sugar Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Preserves red sugar material across missions. Keep the original mod."
+    },
+    {
+      "original_name": "Combined Presets",
+      "original": "https://mod.io/g/drg/m/combined-presets",
+      "versions": [
+        "4.14"
+      ],
+      "aliases": [
+        "Combined Presets 4.14",
+        "Combined Presets v4.14",
+        "combined-presets 4.14"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/CombinedPresetsFix_P.pak",
+      "replacement_name": "Combined Presets Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Avoids repeated widget scans. Keep the original mod."
+    },
+    {
+      "original_name": "Custom Vanity Framework",
+      "original": "https://mod.io/g/drg/m/custom-vanity-framework",
+      "versions": [
+        "1.1.2"
+      ],
+      "aliases": [
+        "Custom Vanity Framework 1.1.2",
+        "Custom Vanity Framework v1.1.2",
+        "custom-vanity-framework 1.1.2"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/CustomVanityFix_P.pak",
+      "replacement_name": "Custom Vanity Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Avoids repeated custom item fetches. Keep the original mod."
+    },
+    {
+      "original_name": "downed stats/downed record",
+      "original": "https://mod.io/g/drg/m/downed-statsdowned-record",
+      "versions": [
+        "1.4.0"
+      ],
+      "aliases": [
+        "downed stats/downed record 1.4.0",
+        "downed stats/downed record v1.4.0",
+        "downed-statsdowned-record 1.4.0",
+        "Downed Stats 1.4.0",
+        "Downed Record 1.4.0"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/DownStatFix_P.pak",
+      "replacement_name": "Downed Stats Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Builds pages only when shown. Keep the original mod."
+    },
+    {
+      "original_name": "Enemy Radar",
+      "original": "https://mod.io/g/drg/m/enemy-radar",
+      "versions": [
+        "2.2.1"
+      ],
+      "aliases": [
+        "Enemy Radar 2.2.1",
+        "Enemy Radar v2.2.1",
+        "enemy-radar 2.2.1"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/EnemyRadarFix_P.pak",
+      "replacement_name": "Enemy Radar Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Fixes settings loss and redundant radar drawing. Keep the original mod."
+    },
+    {
+      "original_name": "Health Number",
+      "original": "https://mod.io/g/drg/m/health-number",
+      "versions": [
+        "1.6"
+      ],
+      "aliases": [
+        "Health Number 1.6",
+        "Health Number v1.6",
+        "health-number 1.6"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/HealthNumberFix_P.pak",
+      "replacement_name": "Health Number Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Avoids repeated HUD widget scans. Keep the original mod."
+    },
+    {
+      "original_name": "More Enemy Variants",
+      "versions": [
+        "5.4"
+      ],
+      "aliases": [
+        "More Enemy Variants 5.4",
+        "More Enemy Variants v5.4",
+        "MEV 5.4",
+        "MEV5.4",
+        "MEV v5.4",
+        "MEVv5.4",
+        "MoreEnemyVariants5.4",
+        "MoreEnemyVariants 5.4"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/MEVFix_P.pak",
+      "replacement_name": "MEV Fix",
+      "action": "replace",
+      "branch": "release",
+      "description": "Full replacement for MEV 5.4, including asset registry and weak spot fixes."
+    },
+    {
+      "original_name": "SimpleMissionTimer",
+      "original": "https://mod.io/g/drg/m/simplemissiontimer",
+      "versions": [
+        "0.4.3"
+      ],
+      "aliases": [
+        "SimpleMissionTimer 0.4.3",
+        "SimpleMissionTimer v0.4.3",
+        "simplemissiontimer 0.4.3",
+        "Simple Mission Timer 0.4.3"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/MissionTimerFix_P.pak",
+      "replacement_name": "Mission Timer Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Updates the timer only when it changes. Keep the original mod."
+    },
+    {
+      "original_name": "MOTD + Stat Track",
+      "original": "https://mod.io/g/drg/m/motd-stattrack",
+      "versions": [
+        "2.4.0"
+      ],
+      "aliases": [
+        "MOTD + Stat Track 2.4.0",
+        "MOTD + Stat Track v2.4.0",
+        "motd-stattrack 2.4.0"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/MOTDFix_P.pak",
+      "replacement_name": "MOTD Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Fixes preset persistence and reduces history processing. Keep the original mod."
+    },
+    {
+      "original_name": "More Players Balanced",
+      "original": "https://mod.io/g/drg/m/more-players-balanced",
+      "versions": [
+        "4.1.2"
+      ],
+      "aliases": [
+        "More Players Balanced 4.1.2",
+        "More Players Balanced v4.1.2",
+        "more-players-balanced 4.1.2"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/MPBLevelCapFix_P.pak",
+      "replacement_name": "MPB Level Cap Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Increases the Greenbeard Helper level limit. Keep the original mod."
+    },
+    {
+      "original_name": "Custom Player Title",
+      "original": "https://mod.io/g/drg/m/custom-player-title",
+      "versions": [
+        "1.0"
+      ],
+      "aliases": [
+        "Custom Player Title 1.0",
+        "Custom Player Title v1.0",
+        "custom-player-title 1.0"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/PlayerTitleFix_P.pak",
+      "replacement_name": "Player Title Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Avoids repeated HUD scans. Keep the original mod."
+    },
+    {
+      "original_name": "Better Spectator",
+      "original": "https://mod.io/g/drg/m/better-spectator-reloaded",
+      "modfiles": [
+        2845449
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/SpectatorCamFix_P.pak",
+      "replacement_name": "Spectator Camera Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Ticks cameras only while viewed. Keep the original mod."
+    },
+    {
+      "original_name": "Live Mission Stat Tracker +",
+      "original": "https://mod.io/g/drg/m/live-mission-stat-tracker-plus",
+      "versions": [
+        "1.7.0"
+      ],
+      "aliases": [
+        "Live Mission Stat Tracker + 1.7.0",
+        "Live Mission Stat Tracker + v1.7.0",
+        "live-mission-stat-tracker-plus 1.7.0"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/StatTrackerFix_P.pak",
+      "replacement_name": "Stat Tracker Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Reattaches the tracker after HUD replacement; upstream notes this is not yet tested in game. Keep the original mod."
+    },
+    {
+      "original_name": "Temperature Number",
+      "original": "https://mod.io/g/drg/m/temperature-number",
+      "versions": [
+        "1.1.6"
+      ],
+      "aliases": [
+        "Temperature Number 1.1.6",
+        "Temperature Number v1.1.6",
+        "temperature-number 1.1.6"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/TemperatureNumberFix_P.pak",
+      "replacement_name": "Temperature Number Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Avoids repeated HUD scans. Keep the original mod."
+    },
+    {
+      "original_name": "Visible Weapon Ranges",
+      "original": "https://mod.io/g/drg/m/visible-weapon-ranges",
+      "versions": [
+        "2.0.1"
+      ],
+      "aliases": [
+        "Visible Weapon Ranges 2.0.1",
+        "Visible Weapon Ranges v2.0.1",
+        "visible-weapon-ranges 2.0.1"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/WeaponRangesFix_P.pak",
+      "replacement_name": "Weapon Ranges Fix",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Reduces repeated pawn and enemy processing. Keep the original mod."
+    },
+    {
+      "original_name": "Season Challenges Expanded",
+      "original": "https://mod.io/g/drg/m/season-challenges-expanded",
+      "versions": [
+        "1.2"
+      ],
+      "aliases": [
+        "Season Challenges Expanded 1.2",
+        "Season Challenges Expanded v1.2",
+        "season-challenges-expanded 1.2"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/experimental/SeasonChallengesFix_P.pak",
+      "replacement_name": "Season Challenges Fix",
+      "action": "replace",
+      "branch": "experimental",
+      "description": "Experimental-only replacement for the original season settings."
+    },
+    {
+      "original_name": "Vanity Restriction Eraser",
+      "original": "https://mod.io/g/drg/m/vanity-restriction-eraser",
+      "versions": [
+        "5.1.1",
+        "5.0"
+      ],
+      "aliases": [
+        "Vanity Restriction Eraser 5.1.1",
+        "Vanity Restriction Eraser v5.1.1",
+        "vanity-restriction-eraser 5.1.1",
+        "Vanity Restriction Eraser 5.0",
+        "Vanity Restriction Eraser v5.0",
+        "vanity-restriction-eraser 5.0"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/experimental/VanityEraserFix_P.pak",
+      "replacement_name": "Vanity Eraser Fix",
+      "action": "patch_above",
+      "branch": "experimental",
+      "description": "Experimental-only patch. The original is required and the patch must be above it. Check the upstream build notes."
+    },
+    {
+      "original_name": "All Previous Campaigns Available",
+      "original": "https://mod.io/g/drg/m/all-previous-campaigns-available",
+      "versions": [
+        "1.8.0"
+      ],
+      "aliases": [
+        "All Previous Campaigns Available 1.8.0",
+        "All Previous Campaigns Available v1.8.0",
+        "all-previous-campaigns-available 1.8.0"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/main/experimental/AllCampaignsList_P.pak",
+      "replacement_name": "All Campaigns List",
+      "action": "replace",
+      "branch": "experimental",
+      "description": "Experimental-only replacement tested with 1.8.0; the original custom hat assignment is not included when replacing."
+    }
   ]
 }

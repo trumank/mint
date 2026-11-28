@@ -231,7 +231,7 @@ fn priority_drag_value(ui: &mut Ui, priority: &mut i32) -> egui::Response {
             })
             .update_while_editing(false)
             .speed(0.05)
-            .range(RangeInclusive::new(-999, 999)),
+            .range(RangeInclusive::new(-999, i32::MAX)),
     );
     // One extra frame picks up the most recently typed text from egui's
     // DragValue buffer, without committing it or causing the list to resort.

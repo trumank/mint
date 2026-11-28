@@ -4,6 +4,9 @@ use crate::mod_info::ModSpecification;
 use serde::Deserialize;
 use std::{collections::HashSet, sync::OnceLock};
 
+mod pak_fixes;
+pub use pak_fixes::{GameBranch, PakFixAction, PakFixRule};
+
 const EMBEDDED_RULES: &str = include_str!("../../assets/config/mod_replacements.json");
 
 #[derive(Clone, Debug, Deserialize)]
@@ -29,6 +32,8 @@ struct Config {
     enabled: bool,
     #[serde(default)]
     replacements: Vec<ReplacementRule>,
+    #[serde(default)]
+    pak_fixes: Vec<PakFixRule>,
 }
 fn default_true() -> bool {
     true
@@ -51,12 +56,16 @@ fn valid_modio(url: &str) -> bool {
         && !slug.contains('?')
         && version.is_none_or(|v| !v.is_empty() && !v.contains('?'))
 }
-fn parse_json(raw: &str) -> Result<Vec<ReplacementRule>, String> {
+fn parse_config(raw: &str) -> Result<Config, String> {
     let mut config: Config = serde_json::from_str(raw).map_err(|error| error.to_string())?;
     if !config.enabled {
-        return Ok(Vec::new());
+        config.replacements.clear();
+        config.pak_fixes.clear();
+        return Ok(config);
     }
     config.replacements.retain(|rule| rule.enabled);
+    config.pak_fixes.retain(|rule| rule.enabled);
+    pak_fixes::validate(&config.pak_fixes)?;
     let mut seen = HashSet::new();
     for rule in &config.replacements {
         if !valid_modio(&rule.original) || !valid_modio(&rule.replacement) {
@@ -97,7 +106,26 @@ fn parse_json(raw: &str) -> Result<Vec<ReplacementRule>, String> {
             }
         }
     }
-    Ok(config.replacements)
+    Ok(config)
+}
+
+fn parse_json(raw: &str) -> Result<Vec<ReplacementRule>, String> {
+    Ok(parse_config(raw)?.replacements)
+}
+
+/// External fixes are advisory only and never satisfy mod.io dependencies.
+pub fn pak_fix_rules() -> &'static [PakFixRule] {
+    static RULES: OnceLock<Vec<PakFixRule>> = OnceLock::new();
+    RULES
+        .get_or_init(|| {
+            parse_config(EMBEDDED_RULES)
+                .map(|config| config.pak_fixes)
+                .unwrap_or_else(|error| {
+                    tracing::error!("Invalid embedded mod_replacements.json: {error}");
+                    Vec::new()
+                })
+        })
+        .as_slice()
 }
 
 pub fn rules() -> &'static [ReplacementRule] {
