@@ -1,6 +1,397 @@
 // settings and provider configuration windows; methods moved intact from gui/mod.rs.
 use crate::gui::*;
 
+// Relocation is performed at the next startup, before opening logs or state.
+#[allow(dead_code)]
+fn appdata_location_settings_legacy(
+    ui: &mut egui::Ui,
+    dirs: &crate::Dirs,
+    restart_available: bool,
+    updated_executable: Option<&std::path::Path>,
+) {
+    use crate::appdata_location::{self, Destination};
+
+    if !appdata_location::enabled() {
+        ui.label("Controlled by --appdata");
+        return;
+    }
+    let location = match appdata_location::load() {
+        Ok(location) => location,
+        Err(error) => {
+            ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+            return;
+        }
+    };
+    let error_id = ui.make_persistent_id("appdata_location_settings_error");
+    let mut error = ui.data_mut(|data| data.get_temp::<String>(error_id));
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let label = location.custom_root().map_or("Default", |_| "Custom");
+            ui.label(label).on_hover_text(format!(
+                "Config: {}\nCache: {}\nData: {}",
+                dirs.config_dir.display(),
+                dirs.cache_dir.display(),
+                dirs.data_dir.display()
+            ));
+            if ui
+                .add_enabled(
+                    !location.recovering(),
+                    crate::gui::mint_text_button("Change location"),
+                )
+                .clicked()
+                && let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Choose a parent folder (a mint folder will be created)")
+                    .pick_folder()
+            {
+                error = appdata_location::schedule(dirs, Destination::Custom(folder))
+                    .err()
+                    .map(|error| error.to_string());
+            }
+            if ui
+                .add_enabled(
+                    !location.recovering() && location.custom_root().is_some(),
+                    crate::gui::mint_text_button("Reset to default"),
+                )
+                .clicked()
+            {
+                error = appdata_location::schedule(dirs, Destination::Default)
+                    .err()
+                    .map(|error| error.to_string());
+            }
+        });
+        if let Some(root) = location.custom_root() {
+            let path = root.display().to_string();
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(path.as_str()).truncate())
+                    .on_hover_text(path.as_str());
+                if ui.add(crate::gui::mint_text_button("Copy path")).clicked() {
+                    ui.ctx().copy_text(path.clone());
+                }
+            });
+        } else {
+            ui.label("System default directories");
+        }
+        if let Some(pending) = location.pending_destination() {
+            if ui
+                .add_enabled(restart_available, crate::gui::mint_text_button("Restart now"))
+                .on_disabled_hover_text("Wait for installation, cache updates, linting or other active operations to finish.")
+                .clicked()
+            {
+                let executable = match updated_executable {
+                    Some(path) => Ok(path.to_path_buf()),
+                    None => std::env::current_exe(),
+                };
+                match executable.and_then(appdata_location::request_restart) {
+                    Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(err) => error = Some(err.to_string()),
+                }
+            }
+            let destination = match pending {
+                Destination::Default => "System default directories".to_owned(),
+                Destination::Custom(path) => path.display().to_string(),
+            };
+            ui.label("Restart mintfixed to move settings, cache and data.")
+                .on_hover_text(destination.as_str());
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !location.recovering(),
+                        crate::gui::mint_text_button("Cancel move"),
+                    )
+                    .clicked()
+                {
+                    error = appdata_location::cancel()
+                        .err()
+                        .map(|error| error.to_string());
+                }
+                ui.add(egui::Label::new(destination.as_str()).truncate())
+                    .on_hover_text(destination.as_str());
+            });
+        }
+        if let Some(message) = error.as_ref().or(location.last_error.as_ref()) {
+            ui.colored_label(ui.visuals().error_fg_color, message);
+        }
+    });
+    ui.data_mut(|data| {
+        if let Some(error) = error {
+            data.insert_temp(error_id, error);
+        } else {
+            data.remove::<String>(error_id);
+        }
+    });
+}
+
+// TextEdit uses the noninteractive frame style when interactive(false) is set.
+// Locally use the normal idle input frame instead, retaining its native padding,
+// text clipping and size without allowing focus, selection or modification.
+fn appdata_readonly_path(ui: &mut egui::Ui, path: &str, width: f32) {
+    ui.scope(|ui| {
+        let idle = ui.visuals().widgets.inactive;
+        ui.visuals_mut().widgets.noninteractive = idle;
+        let mut display = path.to_owned();
+        ui.add(
+            egui::TextEdit::singleline(&mut display)
+                .desired_width(width)
+                .interactive(false),
+        )
+        .on_hover_text(path);
+    });
+}
+
+// Application data location controls use the same path-field layout as the
+// DRG pak and local mods folder settings. Folder selection and reset confirmation
+// are deliberately handled in separate windows.
+fn appdata_location_settings(
+    ui: &mut egui::Ui,
+    dirs: &crate::Dirs,
+    restart_available: bool,
+    updated_executable: Option<&std::path::Path>,
+) {
+    use crate::appdata_location::{self, Destination};
+
+    if !appdata_location::enabled() {
+        ui.label("Controlled by --appdata");
+        return;
+    }
+
+    let location = match appdata_location::load() {
+        Ok(location) => location,
+        Err(error) => {
+            ui.colored_label(ui.visuals().error_fg_color, error.to_string());
+            return;
+        }
+    };
+
+    let error_id = ui.make_persistent_id("appdata_location_settings_error");
+    let change_popup_id = ui.make_persistent_id("appdata_location_change_popup");
+    let reset_popup_id = ui.make_persistent_id("appdata_location_reset_popup");
+    let mut error = ui.data_mut(|data| data.get_temp::<String>(error_id));
+    let mut change_popup_open =
+        ui.data_mut(|data| data.get_temp::<bool>(change_popup_id).unwrap_or(false));
+    let mut reset_popup_open =
+        ui.data_mut(|data| data.get_temp::<bool>(reset_popup_id).unwrap_or(false));
+
+    let can_change = !location.recovering() && location.pending_destination().is_none();
+    let current_path = location
+        .custom_root()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "System default directories".to_owned());
+
+    // Match the other path inputs without allowing edits or keyboard focus.
+    ui.horizontal(|ui| {
+        appdata_readonly_path(ui, &current_path, 200.0);
+
+        let change = ui.add(crate::gui::mint_text_button("Change"));
+        let change = if location.pending_destination().is_some() {
+            change.on_hover_text("A move is pending. Open to restart or cancel the move.")
+        } else {
+            change
+        };
+        if change.clicked() && !reset_popup_open {
+            change_popup_open = true;
+        }
+    });
+
+    // All relocation actions live in this dialog, including pending moves.
+    if change_popup_open {
+        let mut close_change_popup = false;
+        let mut restart_requested = false;
+        let mut pending_move = location.pending_destination().is_some();
+        egui::Window::new("Change application data location")
+            .id(change_popup_id)
+            .open(&mut change_popup_open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label("Current location:");
+                ui.horizontal(|ui| {
+                    appdata_readonly_path(ui, &current_path, 240.0);
+                    if location.custom_root().is_some()
+                        && ui.add(crate::gui::mint_text_button("Copy path")).clicked()
+                    {
+                        ui.ctx().copy_text(current_path.clone());
+                    }
+                });
+                ui.separator();
+                if let Some(pending) = location.pending_destination() {
+                    let destination = match pending {
+                        Destination::Default => "System default directories".to_owned(),
+                        Destination::Custom(path) => path.display().to_string(),
+                    };
+
+                    ui.label("Pending destination:");
+                    ui.horizontal(|ui| {
+                        appdata_readonly_path(ui, &destination, 240.0);
+                        if matches!(pending, Destination::Custom(_))
+                            && ui.add(crate::gui::mint_text_button("Copy path")).clicked()
+                        {
+                            ui.ctx().copy_text(destination.clone());
+                        }
+                    });
+                    let mut delete_old = location.delete_old_empty_folders();
+                    if ui.add_enabled(!location.recovering(), egui::Checkbox::new(&mut delete_old, "Delete old folders if empty"))
+                        .on_hover_text("After a successful move, remove the old empty application data folders. Unrelated files and the relocation journal are kept.")
+                        .changed()
+                    {
+                        error = appdata_location::set_delete_old_empty_folders(delete_old).err().map(|err| err.to_string());
+                        ui.ctx().request_repaint();
+                    }
+                    ui.label("Restart mintfixed to move settings, cache and data.");
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                restart_available,
+                                crate::gui::mint_text_button("Restart now"),
+                            )
+                            .on_disabled_hover_text(
+                                "Wait for installation, cache updates, linting or other active operations to finish.",
+                            )
+                            .clicked()
+                        {
+                            let executable = match updated_executable {
+                                Some(path) => Ok(path.to_path_buf()),
+                                None => std::env::current_exe(),
+                            };
+                            match executable.and_then(appdata_location::request_restart) {
+                                Ok(()) => {
+                                    restart_requested = true;
+                                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                Err(err) => error = Some(err.to_string()),
+                            }
+                        }
+
+                        if ui
+                            .add_enabled(
+                                !location.recovering(),
+                                crate::gui::mint_text_button("Cancel move"),
+                            )
+                            .clicked()
+                        {
+                            close_change_popup = true;
+                        }
+                    });
+                } else {
+                    ui.label("Choose the parent folder for mintfixed application data.");
+                    ui.label("A folder named \"mint\" will be created inside it.");
+                    ui.label("Settings, profiles, cache and data will move there after restart.");
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let mut move_scheduled = false;
+                        if ui
+                            .add_enabled(
+                                can_change,
+                                crate::gui::mint_text_button("Choose parent folder..."),
+                            )
+                            .clicked()
+                            && let Some(folder) = rfd::FileDialog::new()
+                                .set_title("Choose a parent folder for mintfixed")
+                                .pick_folder()
+                        {
+                            match appdata_location::schedule(dirs, Destination::Custom(folder)) {
+                                Ok(()) => {
+                                    error = None;
+                                    move_scheduled = true;
+                                    pending_move = true;
+                                    ui.ctx().request_repaint();
+                                }
+                                Err(err) => error = Some(err.to_string()),
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                can_change && !move_scheduled && location.custom_root().is_some(),
+                                crate::gui::mint_text_button("Reset to default"),
+                            )
+                            .clicked()
+                        {
+                            reset_popup_open = true;
+                            close_change_popup = true;
+                        }
+                    });
+                }
+                if let Some(message) = error.as_ref().or(location.last_error.as_ref()) {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                }
+                ui.separator();
+                if ui.add(crate::gui::mint_text_button("Close")).clicked() {
+                    close_change_popup = true;
+                }
+            });
+
+        if close_change_popup || !change_popup_open {
+            change_popup_open = false;
+            // Dismissing the window cancels a scheduled move, just like Cancel move.
+            // Do not cancel a requested restart, reset confirmation, or recovery.
+            if pending_move && !restart_requested && !reset_popup_open && !location.recovering() {
+                match appdata_location::cancel() {
+                    Ok(()) => error = None,
+                    Err(err) => {
+                        error = Some(err.to_string());
+                        change_popup_open = true;
+                    }
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    // Moving back to system defaults must always be explicitly confirmed.
+    if reset_popup_open {
+        let mut close_reset_popup = false;
+        egui::Window::new("Reset application data location?")
+            .id(reset_popup_id)
+            .open(&mut reset_popup_open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ui.ctx(), |ui| {
+                ui.label("Move mintfixed back to its system default directories?");
+                ui.label("Your settings, profiles, cache and data will be moved back on restart.");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            can_change && location.custom_root().is_some(),
+                            crate::gui::mint_text_button("Reset to default"),
+                        )
+                        .clicked()
+                    {
+                        match appdata_location::schedule(dirs, Destination::Default) {
+                            Ok(()) => {
+                                error = None;
+                                close_reset_popup = true;
+                            }
+                            Err(err) => error = Some(err.to_string()),
+                        }
+                    }
+
+                    if ui.add(crate::gui::mint_text_button("Cancel")).clicked() {
+                        close_reset_popup = true;
+                    }
+                });
+                if let Some(message) = error.as_ref().or(location.last_error.as_ref()) {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                }
+            });
+
+        if close_reset_popup || !reset_popup_open {
+            reset_popup_open = false;
+            change_popup_open = true;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    ui.data_mut(|data| {
+        if let Some(error) = error {
+            data.insert_temp(error_id, error);
+        } else {
+            data.remove::<String>(error_id);
+        }
+        data.insert_temp(change_popup_id, change_popup_open);
+        data.insert_temp(reset_popup_id, reset_popup_open);
+    });
+}
+
 impl App {
     pub(in crate::gui) fn show_provider_parameters(&mut self, ctx: &egui::Context) {
         let Some(window) = &mut self.window_provider_parameters else {
@@ -108,17 +499,7 @@ impl App {
                 .resizable(false)
                 .show(ctx, |ui| {
                     egui::Grid::new("grid").num_columns(2).striped(true).show(ui, |ui| {
-                        let mut job = LayoutJob::default();
-                        job.append(
-                            "DRG pak",
-                            0.0,
-                            TextFormat {
-                                color: ui.visuals().text_color(),
-                                underline: Stroke::new(1.0_f32, ui.visuals().text_color()),
-                                ..Default::default()
-                            },
-                        );
-                        ui.label(job).on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
+                        ui.label("DRG pak").on_hover_cursor(egui::CursorIcon::Help).on_hover_text("Path to FSD-WindowsNoEditor.pak (FSD-WinGDK.pak for Microsoft Store version)\nLocated inside the \"Deep Rock Galactic\" installation directory under FSD/Content/Paks.");
                         ui.horizontal(|ui| {
                             let res = ui.add(
                                 egui::TextEdit::singleline(
@@ -132,7 +513,7 @@ impl App {
                             if res.lost_focus() {
                                 try_save = true;
                             }
-                            if ui.add(crate::gui::mint_text_button("browse")).clicked()
+                            if ui.add(crate::gui::mint_text_button("Browse")).clicked()
                                 && let Some(fsd_pak) = rfd::FileDialog::new()
                                     .add_filter("DRG Pak", &["pak"])
                                     .pick_file()
@@ -157,7 +538,7 @@ impl App {
                             if is_committed(&res) {
                                 auto_save_local_folder = Some((window.local_mod_folder.clone(), true));
                             }
-                            if ui.add(crate::gui::mint_text_button("browse")).clicked()
+                            if ui.add(crate::gui::mint_text_button("Browse")).clicked()
                                 && let Some(folder) = rfd::FileDialog::new().pick_folder()
                             {
                                 window.local_mod_folder = folder.display().to_string();
@@ -169,10 +550,27 @@ impl App {
                             }
                         });
                         ui.end_row();
+                        ui.label("Application data location:");
+                        let restart_available = self.install_state.integrate_rid.is_none()
+                            && self.install_state.update_rid.is_none()
+                            && self.lint_state.lint_rid.is_none()
+                            && self.resolve_state.resolve_mod_rid.is_none()
+                            && self.pending_group_files == 0
+                            && (self.update_state.self_update_rid.is_none()
+                                || self.update_state.original_exe_path.is_some())
+                            && self.window_provider_parameters.as_ref().is_none_or(|window| window.check_rid.is_none());
+                        appdata_location_settings(
+                            ui,
+                            &self.state.dirs,
+                            restart_available,
+                            self.update_state.original_exe_path.as_deref(),
+                        );
+                        ui.end_row();
+
 
                         // settings_modio_config_row_v7: keep the existing token dialog,
                         // but expose only the provider users need to configure.
-                        ui.label("mod.io:");
+                        ui.label("mod.io Personal Access token");
                         if let Some(provider_factory) = ModStore::get_provider_factories()
                             .find(|factory| factory.id == "modio")
                         {

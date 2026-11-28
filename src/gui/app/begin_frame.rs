@@ -19,13 +19,15 @@ impl App {
             debug!("needs restart");
             self.needs_restart = false;
 
-            debug!("restarting...");
-            let _child = std::process::Command::new(original_exe_path)
-                .spawn()
-                .unwrap();
-            debug!("created child process");
-
-            std::process::exit(0);
+            match crate::appdata_location::request_restart(original_exe_path.clone()) {
+                Ok(()) => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                Err(error) => {
+                    self.status_state.last_action = Some(LastAction::failure(error.to_string()));
+                }
+            }
         }
 
         // do some init things that depend on ctx so cannot be done earlier

@@ -1,4 +1,4 @@
-mod mod_list;
+﻿mod mod_list;
 use mod_list::edit_history;
 use mod_list::find_string;
 use mod_list::group_drop_target;
@@ -66,7 +66,7 @@ use eframe::epaint::{Pos2, Vec2};
 use eframe::{
     egui::{FontSelection, Layout, TextFormat, Ui},
     emath::{Align, Align2},
-    epaint::{Color32, Stroke, text::LayoutJob},
+    epaint::{Color32, text::LayoutJob},
 };
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use mint_lib::error::ResultExt as _;

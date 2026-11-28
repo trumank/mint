@@ -105,14 +105,15 @@ fn main() -> Result<()> {
 
     let args = Args::parse();
 
-    let dirs = args
+    let mut dirs = args
         .appdata
         .as_ref()
         .map(Dirs::from_path)
-        .unwrap_or_else(Dirs::default_xdg)?;
+        .unwrap_or_else(mint::appdata_location::default_dirs)?;
 
     unsafe { std::env::set_var("RUST_BACKTRACE", "1") };
 
+    mint::appdata_location::activate(&mut dirs, args.appdata.is_some())?;
     let _guard = mint_lib::setup_logging(dirs.data_dir.join("mint.log"), "mint")?;
     debug!("logging setup complete");
     info!("version: {}", mint_lib::built_info::version());
@@ -134,7 +135,7 @@ fn main() -> Result<()> {
 
     debug!(?args);
 
-    match args.action {
+    let result: Result<()> = match args.action {
         Some(Action::Integrate(action)) => rt.block_on(async {
             action_integrate(dirs, action).await?;
             Ok(())
@@ -144,9 +145,6 @@ fn main() -> Result<()> {
             Ok(())
         }),
         Some(Action::Launch(action)) => {
-            std::thread::spawn(move || {
-                rt.block_on(std::future::pending::<()>());
-            });
             gui(dirs, Some(action.args))?;
             Ok(())
         }
@@ -155,13 +153,31 @@ fn main() -> Result<()> {
             Ok(())
         }),
         None => {
-            std::thread::spawn(move || {
-                rt.block_on(std::future::pending::<()>());
-            });
             gui(dirs, None)?;
             Ok(())
         }
+    };
+    result?;
+
+    // The multithreaded Tokio runtime runs GUI tasks on its own workers.
+    // Drop it after the GUI returns, so async tasks are cancelled and blocking
+    // tasks have completed before restarting.
+    drop(_enter);
+    drop(rt);
+    drop(_guard);
+
+    if let Some(executable) = mint::appdata_location::restart_executable() {
+        // Relaunch into the ordinary GUI, not the previous `launch` action.
+        // Preserve the explicit appdata argument when restarting for self-update.
+        let mut command = std::process::Command::new(executable);
+        if let Some(appdata) = args.appdata {
+            command.arg("--appdata").arg(appdata);
+        }
+        let _child = command
+            .spawn()
+            .with_context(|| format!("Failed to restart {}", executable.display()))?;
     }
+    Ok(())
 }
 
 #[tracing::instrument(skip(state))]

@@ -1,4 +1,5 @@
 #![feature(if_let_guard)]
+pub mod appdata_location;
 mod bitfix;
 mod crash_context;
 mod crash_reporter;
