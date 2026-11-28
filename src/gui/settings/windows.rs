@@ -188,10 +188,13 @@ impl App {
                         if let Some(provider_factory) = ModStore::get_provider_factories()
                             .find(|factory| factory.id == "modio")
                         {
+                            let settings_icon = egui::Image::new(egui::include_image!("../../../assets/icons/settings.svg"))
+                                .fit_to_exact_size(egui::vec2(14.0, 14.0))
+                                .tint(ui.visuals().text_color());
                             if ui
                                 .add_enabled(
                                     !provider_factory.parameters.is_empty(),
-                                    egui::Button::new("⚙"),
+                                    egui::Button::image(settings_icon),
                                 )
                                 .on_hover_text("Configure mod.io access token")
                                 .clicked()
