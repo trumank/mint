@@ -1,14 +1,16 @@
 //! JSON/TXT group documents, import preparation and export paths.
 use crate::providers::ModSpecification;
-#[cfg(test)]
-use crate::state::ModOrGroup;
-use crate::state::{ModConfig, ModData_v0_1_0 as Data, attach_group as attach};
+use crate::state::{
+    ModConfig, ModData_v0_1_0 as Data, ModGroup, ModOrGroup, attach_group as attach,
+};
 use std::collections::HashSet;
 
 #[derive(Clone)]
 pub(crate) struct PendingGroupImport {
     pub(crate) suggested_name: Option<String>,
-    pub(crate) group: crate::state::ModGroup,
+    pub(crate) group: ModGroup,
+    /// The active profile's group switch, if the export includes one.
+    pub(crate) group_enabled: Option<bool>,
 }
 
 const GROUP_EXPORT_FORMAT: &str = "mintfixed-groups";
@@ -20,20 +22,57 @@ const GROUP_EXPORT_VERSION: u32 = 1;
 struct GroupExportFile {
     format: String,
     version: u32,
-    groups: std::collections::BTreeMap<String, crate::state::ModGroup>,
+    groups: std::collections::BTreeMap<String, ModGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group_enabled: Option<bool>,
 }
 
-pub(crate) fn serialize_single_group(data: &Data, name: &str) -> Result<String, String> {
-    let group = data
+/// Export the active profile's effective member switches without changing the
+/// shared group used by other profiles. An unattached group has no switch.
+pub(crate) fn snapshot_group(data: &Data, name: &str) -> Result<(ModGroup, Option<bool>), String> {
+    let mut group = data
         .groups
         .get(name)
-        .ok_or("The selected group no longer exists")?;
+        .ok_or("The selected group no longer exists")?
+        .clone();
+    let reference = data.profiles.get(&data.active_profile).and_then(|profile| {
+        profile.mods.iter().find_map(|entry| match entry {
+            ModOrGroup::Group {
+                group_name,
+                enabled,
+                member_overrides,
+                ..
+            } if group_name == name => Some((*enabled, member_overrides)),
+            _ => None,
+        })
+    });
+    let Some((enabled, overrides)) = reference else {
+        return Ok((group, None));
+    };
+    for member in &mut group.mods {
+        let effective_enabled = overrides.enabled(member);
+        member.enabled = effective_enabled;
+    }
+    Ok((group, Some(enabled)))
+}
+
+pub(crate) fn serialize_group_snapshot(
+    name: &str,
+    group: &ModGroup,
+    group_enabled: Option<bool>,
+) -> Result<String, String> {
     serde_json::to_string_pretty(&GroupExportFile {
         format: GROUP_EXPORT_FORMAT.to_owned(),
         version: GROUP_EXPORT_VERSION,
         groups: std::collections::BTreeMap::from([(name.to_owned(), group.clone())]),
+        group_enabled,
     })
     .map_err(|e| format!("Failed to serialize group: {e}"))
+}
+
+pub(crate) fn serialize_single_group(data: &Data, name: &str) -> Result<String, String> {
+    let (group, group_enabled) = snapshot_group(data, name)?;
+    serialize_group_snapshot(name, &group, group_enabled)
 }
 
 pub(crate) fn parse_groups_json(
@@ -144,6 +183,9 @@ pub(crate) fn parse_single_group_json(text: &str) -> Result<PendingGroupImport, 
             .map(|name| name.trim().to_owned())
             .filter(|name| !name.is_empty()),
         group,
+        group_enabled: value
+            .get("group_enabled")
+            .and_then(serde_json::Value::as_bool),
     })
 }
 
@@ -178,10 +220,35 @@ pub(crate) fn read_single_group_import(
         Ok(PendingGroupImport {
             suggested_name: None,
             group: parsed.remove("Temporary import").unwrap(),
+            group_enabled: None,
         })
     } else {
         Err("Select a .json group export or a .txt mod list".into())
     }
+}
+
+/// Import a single group and restore its exported active-profile switch.
+/// Old JSON/TXT files have no group_enabled field and remain enabled by default.
+pub(crate) fn import_single_group(
+    data: &mut Data,
+    name: &str,
+    pending: &PendingGroupImport,
+) -> Result<(), String> {
+    import_groups(
+        data,
+        std::collections::BTreeMap::from([(name.to_owned(), pending.group.clone())]),
+    )?;
+    if let Some(enabled) = pending.group_enabled
+        && let Some(ModOrGroup::Group {
+            enabled: imported, ..
+        }) = data
+            .profiles
+            .get_mut(&data.active_profile)
+            .and_then(|profile| profile.mods.first_mut())
+    {
+        *imported = enabled;
+    }
+    Ok(())
 }
 
 /// Import never overwrites existing groups. All imported names are unique and
@@ -261,80 +328,14 @@ fn group_export_path_beside(
     name: &str,
     extension: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let folder = exe
-        .parent()
-        .ok_or("Cannot determine the executable's folder")?
-        .join("mintfixed exports");
-    std::fs::create_dir_all(&folder)
-        .map_err(|error| format!("Cannot create export folder {}: {error}", folder.display()))?;
-
-    let safe_name: String = name
-        .chars()
-        .take(100)
-        .map(|ch| match ch {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            ch if ch.is_control() => '_',
-            ch => ch,
-        })
-        .collect();
-    let safe_name = safe_name.trim_matches(|ch: char| ch == '.' || ch.is_whitespace());
-    let safe_name = if safe_name.is_empty() {
-        "group"
-    } else {
-        safe_name
-    };
-    // Windows treats these as device names, even with an extension.
-    let stem = safe_name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    let reserved = matches!(
-        stem.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    );
-    let safe_name = if reserved {
-        format!("_{safe_name}")
-    } else {
-        safe_name.to_owned()
-    };
-
-    for number in 1..=10_000 {
-        let filename = if number == 1 {
-            format!("{safe_name}.{extension}")
-        } else {
-            format!("{safe_name} ({number}).{extension}")
-        };
-        let path = folder.join(filename);
-        if !path.exists() {
-            return Ok(path);
-        }
-    }
-    Err(format!(
-        "Too many exports for group \"{name}\" in {}",
-        folder.display()
-    ))
+    let folder = super::export_paths::export_folder(exe)?;
+    let stem = super::export_paths::document_stem(name, "group");
+    super::export_paths::next_available_path(&folder, &stem, extension)?.ok_or_else(|| {
+        format!(
+            "Too many exports for group \"{name}\" in {}",
+            folder.display()
+        )
+    })
 }
 
 #[cfg(test)]
@@ -406,6 +407,7 @@ mod group_import_export_tests {
             format: GROUP_EXPORT_FORMAT.into(),
             version: GROUP_EXPORT_VERSION,
             groups,
+            group_enabled: None,
         };
         let decoded = parse_groups_json(&serde_json::to_string(&bundle).unwrap()).unwrap();
         let member = &decoded["Example"].mods[0];
@@ -443,6 +445,7 @@ mod group_import_export_tests {
             format: GROUP_EXPORT_FORMAT.into(),
             version: GROUP_EXPORT_VERSION,
             groups: incoming,
+            group_enabled: None,
         };
         let text = serde_json::to_string(&bundle).unwrap();
         for _ in 0..2 {
@@ -506,5 +509,62 @@ mod group_import_export_tests {
         assert!(imported.suggested_name.is_none());
         let invalid = r#"{"format":"mintfixed-groups","version":1,"groups":{"A":{"mods":[]},"B":{"mods":[]}}}"#;
         assert!(parse_single_group_json(invalid).is_err());
+    }
+    #[test]
+    fn group_json_roundtrip_retains_disabled_reference_and_effective_members() {
+        let mut source = Data::default();
+        let mut member = ModConfig {
+            id: crate::state::new_id(),
+            spec: ModSpecification::new("https://mod.io/g/drg/m/example".into()),
+            description: None,
+            required: false,
+            member_id: None,
+            enabled: true,
+            priority: 5,
+        };
+        let mut overrides = crate::state::MemberOverrides::default();
+        overrides.set(&mut member, false);
+        source.groups.insert(
+            "Tools".into(),
+            ModGroup {
+                mods: vec![member],
+                ..ModGroup::default()
+            },
+        );
+        source
+            .profiles
+            .get_mut("default")
+            .unwrap()
+            .mods
+            .push(ModOrGroup::Group {
+                id: crate::state::new_id(),
+                group_name: "Tools".into(),
+                enabled: false,
+                member_overrides: overrides,
+            });
+        let json = serialize_single_group(&source, "Tools").unwrap();
+        let pending = parse_single_group_json(&json).unwrap();
+        assert_eq!(pending.group_enabled, Some(false));
+        assert!(!pending.group.mods[0].enabled);
+        // The shared source group must not have been changed by export.
+        assert!(source.groups["Tools"].mods[0].enabled);
+
+        let mut dest = Data::default();
+        import_single_group(&mut dest, "Restored", &pending).unwrap();
+        assert!(!dest.groups["Restored"].mods[0].enabled);
+        assert!(matches!(&dest.profiles["default"].mods[0],
+            ModOrGroup::Group { enabled: false, group_name, .. } if group_name == "Restored"));
+    }
+
+    #[test]
+    fn old_group_json_without_switch_remains_compatible() {
+        let pending = parse_single_group_json(r#"{"group":{"mods":[]}}"#).unwrap();
+        assert_eq!(pending.group_enabled, None);
+        let mut data = Data::default();
+        import_single_group(&mut data, "Old", &pending).unwrap();
+        assert!(matches!(
+            &data.profiles["default"].mods[0],
+            ModOrGroup::Group { enabled: true, .. }
+        ));
     }
 }

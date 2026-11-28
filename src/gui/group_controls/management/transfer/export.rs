@@ -59,17 +59,26 @@ pub(super) fn show_export(
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.radio_value(&mut export_editor.kind, GroupExportKind::Json, "JSON");
-                ui.radio_value(&mut export_editor.kind, GroupExportKind::Txt, "TXT");
-});
-ui.checkbox(&mut export_editor.include_files, "Include local PAK/ZIP files (portable ZIP)");
-if export_editor.job.is_some() {
-    ui.label("Packaging local mod files...");
-}
+                ui.add_enabled_ui(!export_editor.include_files, |ui| {
+                    ui.radio_value(&mut export_editor.kind, GroupExportKind::Txt, "TXT");
+                });
+            });
+            ui.checkbox(
+                &mut export_editor.include_files,
+                "Include local PAK/ZIP files (portable ZIP)",
+            );
+            if export_editor.include_files {
+                // Portable exports always include settings, even if TXT was selected earlier.
+                export_editor.kind = GroupExportKind::Json;
+            }
+            if export_editor.job.is_some() {
+                ui.label("Packaging local mod files...");
+            }
             ui.label(if export_editor.include_files {
-    "Creates one ZIP with the selected definition and local PAK/ZIP files. Remote URLs remain links."
+    "Creates a ZIP with JSON settings, switches, and local PAK/ZIP files. Remote URLs remain links."
 } else {
     match export_editor.kind {
-        GroupExportKind::Json => "Preserves mod order, settings and descriptions.",
+        GroupExportKind::Json => "Preserves enabled states, mod order, settings and descriptions.",
         GroupExportKind::Txt => "One mod path or URL per line; no settings.",
     }
 });
@@ -77,15 +86,20 @@ if export_editor.job.is_some() {
                 ui,
                 "Export group",
                 data.groups.contains_key(&export_editor.selected) && export_editor.job.is_none(),
-)
-.clicked()
+            )
+            .clicked()
             {
                 let kind = export_editor.kind;
                 let include_files = export_editor.include_files;
-let extension = if include_files { "zip" } else { kind.extension() };
-match group_export_path(&export_editor.selected, extension) {
+                let extension = if include_files {
+                    "zip"
+                } else {
+                    kind.extension()
+                };
+                match group_export_path(&export_editor.selected, extension) {
                     Ok(path) => {
-                        *requested_export = Some((path, export_editor.selected.clone(), kind, include_files));
+                        *requested_export =
+                            Some((path, export_editor.selected.clone(), kind, include_files));
                         export_editor.error = None;
                     }
                     Err(error) => {

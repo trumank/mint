@@ -92,6 +92,18 @@ fn full_profile_roundtrip_keeps_groups_disabled_mods_priorities_and_files() {
     for url in urls(&doc) {
         assert!(Path::new(url).exists());
     }
+    // ZIP extraction must also preserve switches through the final JSON importer.
+    let mut restored = Data::default();
+    crate::packages::profile_document::import_profile(&mut restored, &extracted.json, "Restored")
+        .unwrap();
+    let profile = &restored.profiles["Restored"];
+    let group = &restored.groups["Tools"];
+    assert!(matches!(&profile.mods[0], ModOrGroup::Individual(member) if !member.enabled));
+    assert!(
+        matches!(&profile.mods[1], ModOrGroup::Group { enabled: false, member_overrides, .. }
+        if member_overrides.enabled(&group.mods[0]))
+    );
+    assert!(!group.mods[0].enabled);
     extracted.commit();
 }
 #[test]

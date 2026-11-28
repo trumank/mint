@@ -1,13 +1,15 @@
 //! Portable group packages: one ZIP contains a JSON/TXT group definition and
 //! copies of its local PAK/ZIP mods. Remote mod.io URLs are left untouched.
 //! Archive names and sizes are validated; extraction never trusts archive paths.
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use zip::ZipArchive;
 
-use super::group_document::{PendingGroupImport, parse_mod_list_txt, parse_single_group_json};
+use super::group_document::{
+    PendingGroupImport, parse_mod_list_txt, parse_single_group_json, serialize_group_snapshot,
+};
 use crate::packages::{
     ArchiveKind, MAX_DEFINITION, MAX_FILES, MAX_MANIFEST, MAX_TOTAL, Manifest, PREFIX,
     bounded_text, extract_mod_files, local_archive, safe_archive_path, unique_bundle_filename,
@@ -21,15 +23,17 @@ const VERSION: u32 = 1;
 struct Preview {
     manifest: Manifest,
     group: ModGroup,
+    group_enabled: Option<bool>,
 }
 
-fn definition(name: &str, group: &ModGroup, json: bool) -> Result<String, String> {
+fn definition(
+    name: &str,
+    group: &ModGroup,
+    json: bool,
+    group_enabled: Option<bool>,
+) -> Result<String, String> {
     if json {
-        let groups = BTreeMap::from([(name.to_owned(), group.clone())]);
-        serde_json::to_string_pretty(&serde_json::json!({
-            "format": "mintfixed-groups", "version": 1, "groups": groups
-        }))
-        .map_err(|e| format!("Cannot serialize group: {e}"))
+        serialize_group_snapshot(name, group, group_enabled)
     } else {
         if group
             .mods
@@ -50,11 +54,23 @@ fn definition(name: &str, group: &ModGroup, json: bool) -> Result<String, String
 
 /// Create a new archive without overwriting any previous export. On a partial
 /// failure remove the incomplete archive, so it cannot later be imported.
+#[cfg(test)]
 pub(crate) fn export_bundle(
     name: &str,
     group: &ModGroup,
     destination: &Path,
     json: bool,
+) -> Result<(), String> {
+    export_bundle_with_state(name, group, destination, json, None)
+}
+
+/// JSON packages can also restore the exporting profile's group switch.
+pub(crate) fn export_bundle_with_state(
+    name: &str,
+    group: &ModGroup,
+    destination: &Path,
+    json: bool,
+    group_enabled: Option<bool>,
 ) -> Result<(), String> {
     let mut modified = group.clone();
     let mut sources: Vec<(PathBuf, String, u64)> = Vec::new();
@@ -85,7 +101,7 @@ pub(crate) fn export_bundle(
     }
 
     let entry_name = if json { "group.json" } else { "group.txt" };
-    let text = definition(name, &modified, json)?;
+    let text = definition(name, &modified, json, group_enabled)?;
     if text.len() as u64 > MAX_DEFINITION {
         return Err("Group definition exceeds 8 MiB".into());
     }
@@ -172,6 +188,7 @@ fn preview(path: &Path) -> Result<Preview, String> {
         PendingGroupImport {
             suggested_name: Some(manifest.name.clone()),
             group: groups.remove(&manifest.name).ok_or("Missing group")?,
+            group_enabled: None,
         }
     };
     if pending.suggested_name.as_deref() != Some(manifest.name.as_str()) {
@@ -192,6 +209,7 @@ fn preview(path: &Path) -> Result<Preview, String> {
     Ok(Preview {
         manifest,
         group: pending.group,
+        group_enabled: pending.group_enabled,
     })
 }
 
@@ -201,6 +219,7 @@ pub(crate) fn inspect_bundle(path: &Path) -> Result<PendingGroupImport, String> 
     Ok(PendingGroupImport {
         suggested_name: Some(parsed.manifest.name),
         group: parsed.group,
+        group_enabled: parsed.group_enabled,
     })
 }
 

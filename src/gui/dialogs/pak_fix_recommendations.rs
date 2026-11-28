@@ -499,7 +499,7 @@ impl PakFixDownload {
             let profile_name = app.state.mod_data.active_profile.clone();
             let revision = (app.state.mod_data.revision(), app.state.store.metadata_revision());
             if revision != job.revision
-                || !app.state.mod_data.profiles.get(&profile_name).is_some_and(|p| p.id == job.profile_id)
+                || app.state.mod_data.profiles.get(&profile_name).is_none_or(|p| p.id != job.profile_id)
                 || !collect(&app.state.mod_data, &profile_name, &app.state.store, &identities)
                     .iter().any(|item| same_recommendation(item, &job.item))
             {
@@ -620,11 +620,11 @@ impl App {
             self.state.mod_data.revision(),
             self.state.store.metadata_revision(),
         );
-        if !self
+        if self
             .install_state
             .pak_fix_identities
             .as_ref()
-            .is_some_and(|snapshot| snapshot.revision == revision)
+            .is_none_or(|snapshot| snapshot.revision != revision)
         {
             if self.install_state.pak_fix_scan.is_none() && !self.pak_fix_downloading() {
                 PakFixScan::send(self, ui.ctx(), revision);

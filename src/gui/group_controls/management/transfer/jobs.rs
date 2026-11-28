@@ -38,6 +38,7 @@ pub(super) fn poll_package_jobs(
                     import_editor.pending = Some(PendingGroupImport {
                         suggested_name: Some(name.clone()),
                         group,
+                        group_enabled: import_editor.pending.as_ref().and_then(|p| p.group_enabled),
                     });
                     import_editor.bundle_path = None;
                     *requested_import_name = Some(name);

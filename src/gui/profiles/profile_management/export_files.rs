@@ -35,69 +35,13 @@ fn save_profile_export_beside(
 ) -> Result<std::path::PathBuf, String> {
     use std::io::Write as _;
 
-    let folder = exe
-        .parent()
-        .ok_or("Cannot determine the executable's folder")?
-        .join("mintfixed exports");
-    std::fs::create_dir_all(&folder)
-        .map_err(|error| format!("Cannot create export folder {}: {error}", folder.display()))?;
-
-    // Make profile names safe for Windows filenames (including reserved device names).
-    let safe: String = name
-        .chars()
-        .take(100)
-        .map(|ch| match ch {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            ch if ch.is_control() => '_',
-            ch => ch,
-        })
-        .collect();
-    let safe = safe.trim_matches(|ch: char| ch == '.' || ch.is_whitespace());
-    let safe = if safe.is_empty() { "profile" } else { safe };
-    let device = safe
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    let reserved = matches!(
-        device.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    );
-    let safe = if reserved {
-        format!("_{safe}")
-    } else {
-        safe.to_owned()
-    };
-
-    for number in 1..=10_000 {
-        let filename = if number == 1 {
-            format!("{safe}.{extension}")
-        } else {
-            format!("{safe} ({number}).{extension}")
-        };
-        let path = folder.join(filename);
-        // Atomic create_new also handles another export starting at the same time.
+    let folder = crate::packages::export_paths::export_folder(exe)?;
+    let stem = crate::packages::export_paths::document_stem(name, "profile");
+    for number in 1..=crate::packages::export_paths::MAX_EXPORT_ATTEMPTS {
+        let path = folder.join(crate::packages::export_paths::export_filename(
+            &stem, extension, number,
+        ));
+        // create_new prevents overwriting even if another exporter races us.
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -143,63 +87,10 @@ fn portable_profile_export_path_beside(
     exe: &std::path::Path,
     name: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let folder = exe
-        .parent()
-        .ok_or("Cannot determine the executable's folder")?
-        .join("mintfixed exports");
-    std::fs::create_dir_all(&folder)
-        .map_err(|error| format!("Cannot create export folder {}: {error}", folder.display()))?;
-    let mut safe = crate::packages::safe_component(name);
-    // Windows device names are invalid even when followed by .zip.
-    if matches!(
-        safe.to_ascii_uppercase().as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    ) {
-        safe.insert(0, '_');
-    }
-    for number in 1..=10_000 {
-        let filename = if number == 1 {
-            format!("{safe}-profile.zip")
-        } else {
-            format!("{safe}-profile ({number}).zip")
-        };
-        let path = folder.join(filename);
-        match std::fs::metadata(&path) {
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(path),
-            Err(error) => {
-                return Err(format!(
-                    "Cannot access export path {}: {error}",
-                    path.display()
-                ));
-            }
-        }
-    }
-    Err(format!(
-        "Too many portable profile exports in {}",
-        folder.display()
-    ))
+    let folder = crate::packages::export_paths::export_folder(exe)?;
+    let stem = crate::packages::export_paths::portable_profile_stem(name);
+    crate::packages::export_paths::next_available_path(&folder, &stem, "zip")?
+        .ok_or_else(|| format!("Too many portable profile exports in {}", folder.display()))
 }
 
 #[cfg(test)]

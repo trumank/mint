@@ -1,5 +1,6 @@
 //! Shared portable-package infrastructure, independent of the GUI.
 mod archive;
+pub(crate) mod export_paths;
 mod extraction;
 mod filenames;
 pub(crate) mod group;
@@ -15,7 +16,5 @@ pub(crate) use archive::{
 pub(crate) use extraction::extract_mod_files;
 #[cfg(test)]
 pub(crate) use filenames::{bundle_filename, original_file_name, unique_destination_name};
-pub(crate) use filenames::{
-    local_archive, safe_archive_path, safe_component, unique_bundle_filename,
-};
+pub(crate) use filenames::{local_archive, safe_archive_path, unique_bundle_filename};
 pub(crate) use hashing::copy_and_hash;

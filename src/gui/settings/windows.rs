@@ -548,10 +548,10 @@ fn path_menu_entry(ui: &mut egui::Ui, label: &str, path: &std::path::Path, direc
         .on_hover_text(path_text.as_str())
         .on_disabled_hover_text(format!("Not available: {path_text}"));
 
-    if response.clicked() {
-        if let Err(error) = opener::open(path) {
-            tracing::warn!("Could not open {}: {error}", path.display());
-        }
+    if response.clicked()
+        && let Err(error) = opener::open(path)
+    {
+        tracing::warn!("Could not open {}: {error}", path.display());
     }
 
     if ui

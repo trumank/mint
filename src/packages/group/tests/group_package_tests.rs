@@ -159,6 +159,33 @@ fn package_filenames_preserve_basename_and_reject_unsafe_paths() {
 }
 
 #[test]
+fn portable_json_preserves_disabled_group_on_import() {
+    let folder = tempfile::tempdir().unwrap();
+    let zip = folder.path().join("disabled.zip");
+    let mut group = ModGroup::default();
+    group.mods.push(crate::state::ModConfig {
+        id: crate::state::new_id(),
+        spec: ModSpecification::new("https://mod.io/g/drg/m/example".into()),
+        enabled: false,
+        required: false,
+        member_id: None,
+        priority: 2,
+        description: None,
+    });
+    export_bundle_with_state("Disabled", &group, &zip, true, Some(false)).unwrap();
+    let pending = inspect_bundle(&zip).unwrap();
+    assert_eq!(pending.group_enabled, Some(false));
+    assert!(!pending.group.mods[0].enabled);
+    let mut data = crate::state::ModData_v0_1_0::default();
+    crate::packages::group_document::import_single_group(&mut data, "Restored", &pending).unwrap();
+    assert!(!data.groups["Restored"].mods[0].enabled);
+    assert!(matches!(
+        &data.profiles["default"].mods[0],
+        crate::state::ModOrGroup::Group { enabled: false, .. }
+    ));
+}
+
+#[test]
 fn package_round_trip_preserves_json_settings_and_files() {
     let folder = tempfile::tempdir().unwrap();
     let one = folder.path().join("one.pak");

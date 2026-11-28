@@ -90,6 +90,40 @@ fn preserves_order_settings_and_overrides_with_new_ids() {
 }
 
 #[test]
+fn disabled_group_and_mods_survive_profile_json_import() {
+    let mut document = parse_profile(&sample()).unwrap();
+    document.groups.get_mut("Tools").unwrap().mods[0].enabled = false;
+    if let ModOrGroup::Group {
+        enabled,
+        member_overrides,
+        ..
+    } = &mut document.mods[0]
+    {
+        *enabled = false;
+        let member = &mut document.groups.get_mut("Tools").unwrap().mods[0];
+        member_overrides.set(member, true);
+    } else {
+        panic!("expected group reference");
+    }
+    if let ModOrGroup::Individual(member) = &mut document.mods[1] {
+        member.enabled = false;
+    } else {
+        panic!("expected standalone mod");
+    }
+    let mut data = Data::default();
+    let json = serde_json::to_string(&document).unwrap();
+    import_profile(&mut data, &json, "Restored").unwrap();
+    let profile = &data.profiles["Restored"];
+    let group = &data.groups["Tools"];
+    assert!(!group.mods[0].enabled);
+    assert!(
+        matches!(&profile.mods[0], ModOrGroup::Group { enabled: false, member_overrides, .. }
+        if member_overrides.enabled(&group.mods[0]))
+    );
+    assert!(matches!(&profile.mods[1], ModOrGroup::Individual(member) if !member.enabled));
+}
+
+#[test]
 fn repeat_import_requires_new_profile_name_and_preserves_existing_state() {
     let mut data = Data::default();
     let input = sample();

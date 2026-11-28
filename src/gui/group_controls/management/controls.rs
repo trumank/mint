@@ -173,18 +173,20 @@ pub(in crate::gui) fn controls(
     }
     if let Some((path, name, kind, include_files)) = requested_export {
         if include_files {
-            if let Some(group) = data.groups.get(&name).cloned() {
+            if let Ok((group, group_enabled)) = snapshot_group(data, &name) {
                 let result = std::sync::Arc::new(std::sync::Mutex::new(None));
                 let worker_result = result.clone();
                 let ctx = ui.ctx().clone();
                 std::thread::spawn(move || {
-                    let outcome = crate::gui::group_controls::group_package::export_bundle(
-                        &name,
-                        &group,
-                        &path,
-                        kind == GroupExportKind::Json,
-                    )
-                    .map(|()| path);
+                    let outcome =
+                        crate::gui::group_controls::group_package::export_bundle_with_state(
+                            &name,
+                            &group,
+                            &path,
+                            kind == GroupExportKind::Json,
+                            group_enabled,
+                        )
+                        .map(|()| path);
                     if let Ok(mut slot) = worker_result.lock() {
                         *slot = Some(outcome);
                     }
@@ -309,9 +311,7 @@ pub(in crate::gui) fn controls(
                 if data.groups.contains_key(&name) {
                     import_editor.error = Some("A group with that name already exists".into());
                 } else {
-                    let source =
-                        std::collections::BTreeMap::from([(name.clone(), pending.group.clone())]);
-                    match import_groups(data, source) {
+                    match import_single_group(data, &name, pending) {
                         Ok(_) => {
                             changed = true;
                             let missing =
