@@ -30,6 +30,17 @@ struct Pending {
     delete_old_empty_folders: bool,
     destination: Destination,
     ids: Option<[String; 3]>,
+    #[serde(default)]
+    prepared: PreparedDestination,
+}
+
+// Only remove artifacts created by this specific scheduling operation. Older
+// journals lack ownership information and deliberately keep their directories.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+struct PreparedDestination {
+    root_created: bool,
+    dirs_created: [bool; 3],
+    markers_created: [bool; 3],
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -57,6 +68,12 @@ impl Location {
 
     pub(crate) fn recovering(&self) -> bool {
         self.transaction.is_some()
+    }
+
+    pub(crate) fn cleanup_pending(&self) -> bool {
+        self.transaction
+            .as_ref()
+            .is_some_and(|transaction| transaction.committed)
     }
 }
 
@@ -489,19 +506,32 @@ fn schedule_from_parent_at(anchor: &Path, dirs: &Dirs, parent: &Path) -> io::Res
             "Choose a folder outside the current application data and relocation journal.",
         ));
     }
-    match fs::create_dir(&root) {
-        Ok(()) => sync_directory(&parent)?,
+    let root_created = match fs::create_dir(&root) {
+        Ok(()) => {
+            sync_directory(&parent)?;
+            true
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             // Reject files, symlinks and junctions; the normal scheduler checks
             // that existing mint directories contain no unrelated data.
             checked_root(&root)?;
+            false
         }
         Err(error) => return Err(error),
-    }
-    schedule_at(anchor, dirs, Destination::Custom(root))
+    };
+    schedule_at_with_root(anchor, dirs, Destination::Custom(root), root_created)
 }
 
 fn schedule_at(anchor: &Path, dirs: &Dirs, destination: Destination) -> io::Result<()> {
+    schedule_at_with_root(anchor, dirs, destination, false)
+}
+
+fn schedule_at_with_root(
+    anchor: &Path,
+    dirs: &Dirs,
+    destination: Destination,
+    root_created: bool,
+) -> io::Result<()> {
     let mut location = load_at(anchor)?;
     if location.recovering() {
         return Err(invalid(
@@ -510,6 +540,15 @@ fn schedule_at(anchor: &Path, dirs: &Dirs, destination: Destination) -> io::Resu
     }
     let source = canonical_paths(&raw_paths(dirs))?;
     validate_disjoint(&source, anchor)?;
+    if location.pending.is_some() {
+        return Err(invalid(
+            "Cancel the pending move before choosing another location.",
+        ));
+    }
+    let mut prepared = PreparedDestination {
+        root_created,
+        ..Default::default()
+    };
     let (destination, ids) = match destination {
         Destination::Default => {
             if location.active.is_none() {
@@ -519,6 +558,12 @@ fn schedule_at(anchor: &Path, dirs: &Dirs, destination: Destination) -> io::Resu
         }
         Destination::Custom(root) => {
             let root = checked_root(&root)?;
+            for (i, path) in custom_paths(&root).iter().enumerate() {
+                prepared.dirs_created[i] = !path.try_exists()?;
+                // A converted legacy marker still belongs to the existing folder.
+                prepared.markers_created[i] = !path.join(IDENTITY_NAME).try_exists()?
+                    && !path.join(LEGACY_IDENTITY_NAME).try_exists()?;
+            }
             let paths = prepare_custom(&root, &source, anchor)?;
             let ids = read_identities(&paths, None)?;
             for path in &paths {
@@ -534,6 +579,7 @@ fn schedule_at(anchor: &Path, dirs: &Dirs, destination: Destination) -> io::Resu
         destination,
         ids,
         delete_old_empty_folders: false,
+        prepared,
     });
     location.last_error = None;
     save(anchor, &location)
@@ -556,14 +602,148 @@ pub(crate) fn set_delete_old_empty_folders(enabled: bool) -> io::Result<()> {
 }
 
 pub(crate) fn cancel() -> io::Result<()> {
-    let anchor = anchor()?;
+    cancel_at(anchor()?)
+}
+
+fn cancel_at(anchor: &Path) -> io::Result<()> {
     let mut location = load_at(anchor)?;
     if location.recovering() {
         return Err(invalid(
             "Finish recovering the interrupted relocation first.",
         ));
     }
-    location.pending = None;
+    let pending = location.pending.take();
+    location.last_error = None;
+    // Cancel durably before deleting anything. A failed cleanup must never
+    // leave a move scheduled for the next launch.
+    save(anchor, &location)?;
+    if let Some(pending) = pending
+        && let Err(error) = cleanup_cancelled_destination(anchor, &pending)
+    {
+        record_error(
+            anchor,
+            &mut location,
+            &io::Error::other(format!(
+                "Move cancelled; unused destination cleanup incomplete: {error}"
+            )),
+        )?;
+    }
+    Ok(())
+}
+
+fn cleanup_cancelled_destination(anchor: &Path, pending: &Pending) -> io::Result<()> {
+    let (Destination::Custom(root), Some(ids)) = (&pending.destination, &pending.ids) else {
+        return Ok(());
+    };
+    let prepared = &pending.prepared;
+    if !prepared.root_created && !prepared.markers_created.iter().any(|created| *created) {
+        return Ok(());
+    }
+    if checked_root(root)? != *root || overlaps(root, anchor) {
+        return Err(invalid("Cancelled destination has been redirected."));
+    }
+    safe_root(root)?;
+    let paths = custom_paths(root);
+    let mut remove_root = prepared.root_created;
+    let mut first_error = None;
+    for (i, path) in paths.iter().enumerate() {
+        if !prepared.markers_created[i] {
+            remove_root = false;
+            continue;
+        }
+        let result = (|| -> io::Result<bool> {
+            if checked_root(path)? != *path {
+                return Err(invalid("Cancelled destination directory has changed."));
+            }
+            #[cfg(target_os = "linux")]
+            reject_nested_mounts(path)?;
+            let marker = path.join(IDENTITY_NAME);
+            if read_identity(&marker)?.as_deref() != Some(ids[i].as_str()) {
+                return Err(invalid("Cancelled destination identity has changed."));
+            }
+            // Never touch a folder that contains anything other than our marker.
+            for entry in fs::read_dir(path)? {
+                if entry?.file_name() != IDENTITY_NAME {
+                    return Ok(false);
+                }
+            }
+            fs::remove_file(&marker)?;
+            if prepared.dirs_created[i] {
+                match fs::remove_dir(path) {
+                    Ok(()) => sync_directory(root)?,
+                    Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {
+                        return Ok(false);
+                    }
+                    Err(error) => return Err(error),
+                }
+                Ok(true)
+            } else {
+                sync_directory(path)?;
+                Ok(false)
+            }
+        })();
+        match result {
+            Ok(removed) => remove_root &= removed,
+            Err(error) => {
+                remove_root = false;
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    if remove_root {
+        match fs::remove_dir(root) {
+            Ok(()) => {
+                let parent = root
+                    .parent()
+                    .ok_or_else(|| invalid("Invalid destination root"))?;
+                sync_directory(parent)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+            Err(error) => return Err(error),
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Explicitly finish a committed move without deleting any more old files.
+/// The current destination is authoritative and may already contain live changes.
+pub(crate) fn keep_old_files(dirs: &Dirs) -> io::Result<()> {
+    keep_old_files_at(anchor()?, dirs)
+}
+
+fn keep_old_files_at(anchor: &Path, dirs: &Dirs) -> io::Result<()> {
+    let mut location = load_at(anchor)?;
+    let transaction = location
+        .transaction
+        .as_ref()
+        .filter(|transaction| transaction.committed)
+        .ok_or_else(|| invalid("No committed relocation cleanup is pending."))?;
+    let targets = std::array::from_fn(|i| transaction.moves[i].target.clone());
+    let target_ids = std::array::from_fn(|i| transaction.moves[i].target_id.clone());
+    let active = canonical_paths(&raw_paths(dirs))?;
+    validate_disjoint(&active, anchor)?;
+    if active != targets || location.pending.is_some() {
+        return Err(invalid(
+            "Active directories do not match the committed relocation.",
+        ));
+    }
+    match (&transaction.destination, &location.active) {
+        (Destination::Custom(root), Some(current))
+            if root == &current.root
+                && current.ids == target_ids
+                && checked_root(root)? == *root
+                && canonical_paths(&custom_paths(root))? == active => {}
+        (Destination::Default, None) if location.default_paths.as_ref() == Some(&active) => {}
+        _ => {
+            return Err(invalid(
+                "Active location does not match the committed relocation.",
+            ));
+        }
+    }
+    // Do not validate or access old source paths: they may be disconnected,
+    // changed, or partially deleted. Never compare live files with the old manifest.
+    read_identities(&active, Some(&target_ids))?;
+    location.transaction = None;
     location.last_error = None;
     save(anchor, &location)
 }
@@ -715,10 +895,6 @@ fn activate_at(dirs: &mut Dirs, anchor: &Path) -> io::Result<()> {
             let result = recover_cleanup(&anchor, &transaction, &paths, &ids);
             finish_source_cleanup(&anchor, &mut location, &transaction, result)?;
         } else {
-            validate_transaction(&anchor, &transaction, &paths, &ids)?;
-            let targets = std::array::from_fn(|i| transaction.moves[i].target.clone());
-            let target_ids = std::array::from_fn(|i| transaction.moves[i].target_id.clone());
-            read_identities(&targets, Some(&target_ids))?;
             execute(&anchor, dirs, &mut location, &transaction, &default, &paths)?;
             return Ok(());
         }
@@ -858,6 +1034,45 @@ fn validate_transaction(
     Ok(())
 }
 
+// A failed pre-commit move never makes the destination authoritative. Try each
+// rollback independently, but leave unverifiable destination files untouched.
+fn abort_uncommitted(
+    anchor: &Path,
+    dirs: &mut Dirs,
+    location: &mut Location,
+    transaction: &Transaction,
+    source: &[PathBuf; 3],
+    error: io::Error,
+    rollback_allowed: bool,
+) -> io::Result<()> {
+    let source_ids = std::array::from_fn(|i| transaction.moves[i].source_id.clone());
+    read_identities(source, Some(&source_ids))?;
+    let mut message = format!("Application data move cancelled: {error}");
+    if rollback_allowed {
+        for movement in &transaction.moves {
+            let result = directory_identity(&movement.target, Some(&movement.target_id))
+                .and_then(|_| rollback(movement));
+            if let Err(error) = result {
+                use std::fmt::Write as _;
+                let _ = write!(
+                    message,
+                    "\nDestination cleanup incomplete ({}): {error}. Remaining files were kept.",
+                    movement.target.display()
+                );
+            }
+        }
+    } else {
+        message.push_str("\nDestination cleanup skipped because the relocation journal or destination could not be validated. Remaining files were kept.");
+    }
+    // Confirm the old roots are still available before clearing the journal.
+    read_identities(source, Some(&source_ids))?;
+    location.transaction = None;
+    location.pending = None;
+    record_error(anchor, location, &io::Error::other(message))?;
+    assign(dirs, source);
+    Ok(())
+}
+
 fn execute(
     anchor: &Path,
     dirs: &mut Dirs,
@@ -868,39 +1083,51 @@ fn execute(
 ) -> io::Result<()> {
     let targets = std::array::from_fn(|i| transaction.moves[i].target.clone());
     let source_ids = std::array::from_fn(|i| transaction.moves[i].source_id.clone());
-    validate_transaction(anchor, transaction, source, &source_ids)?;
-    if matches!(&transaction.destination, Destination::Default) && &targets != default {
+    // Never abandon a committed transaction or fall back to a missing or
+    // redirected source. Only the verified original roots are authoritative here.
+    if transaction.committed
+        || transaction
+            .moves
+            .iter()
+            .zip(source)
+            .any(|(movement, path)| movement.source != *path)
+    {
         return Err(invalid(
-            "System default locations have changed since relocation began.",
+            "Original application data does not match the relocation journal.",
         ));
     }
-    let target_ids = std::array::from_fn(|i| transaction.moves[i].target_id.clone());
+    validate_disjoint(source, anchor)?;
     read_identities(source, Some(&source_ids))?;
-    read_identities(&targets, Some(&target_ids))?;
+    let validation =
+        validate_transaction(anchor, transaction, source, &source_ids).and_then(|()| {
+            if matches!(&transaction.destination, Destination::Default) && &targets != default {
+                return Err(invalid(
+                    "System default locations have changed since relocation began.",
+                ));
+            }
+            Ok(())
+        });
+    if let Err(error) = validation {
+        // The destination/manifest could be invalid. Do not use it for deletion.
+        return abort_uncommitted(anchor, dirs, location, transaction, source, error, false);
+    }
+    let target_ids = std::array::from_fn(|i| transaction.moves[i].target_id.clone());
     let copy_result = (|| {
+        read_identities(&targets, Some(&target_ids))?;
         for movement in &transaction.moves {
             copy_verified(movement)?;
         }
-        // Recheck all three roots before committing any of them.
-        for movement in &transaction.moves {
-            matching_snapshot(&movement.source, &movement.entries, None, true)?;
-            matching_snapshot(&movement.target, &movement.entries, None, true)?;
-        }
+        // One final full verification after every transfer is durable. This
+        // also detects changes to an earlier root while copying a later one.
+        verify_copies(transaction)?;
+        // Do not commit against a changed or disconnected volume.
+        read_identities(source, Some(&source_ids))?;
+        read_identities(&targets, Some(&target_ids))?;
         Ok::<(), io::Error>(())
     })();
     if let Err(error) = copy_result {
-        for movement in &transaction.moves {
-            rollback(movement)?;
-        }
-        location.transaction = None;
-        location.pending = None;
-        record_error(anchor, location, &error)?;
-        assign(dirs, source);
-        return Ok(());
+        return abort_uncommitted(anchor, dirs, location, transaction, source, error, true);
     }
-    // Do not commit against a changed or disconnected volume.
-    read_identities(source, Some(&source_ids))?;
-    read_identities(&targets, Some(&target_ids))?;
     let mut committed = transaction.clone();
     committed.committed = true;
     location.active = match &transaction.destination {
@@ -919,6 +1146,14 @@ fn execute(
     let result = validate_transaction(anchor, &committed, &targets, &target_ids)
         .and_then(|()| remove_sources(&committed));
     finish_source_cleanup(anchor, location, &committed, result)?;
+    Ok(())
+}
+
+fn verify_copies(transaction: &Transaction) -> io::Result<()> {
+    for movement in &transaction.moves {
+        matching_snapshot(&movement.source, &movement.entries, None, true)?;
+        matching_snapshot(&movement.target, &movement.entries, None, true)?;
+    }
     Ok(())
 }
 
@@ -1329,13 +1564,9 @@ fn copy_verified(transfer: &Transfer) -> io::Result<()> {
             Err(error) => return Err(error),
         }
     }
-    matching_snapshot(&transfer.source, &transfer.entries, None, true)?;
-    matching_snapshot(
-        &transfer.target,
-        &transfer.entries,
-        Some(&transfer.scratch),
-        true,
-    )?;
+    // Each new file has already been hashed from disk before publication.
+    // The transaction performs a complete source/destination verification
+    // after all three copies are durable, so do not repeat it here.
     clean_scratch(transfer)?;
     // Include directories and files that were already present on recovery.
     for entry in transfer.entries.iter().rev() {
@@ -1520,6 +1751,106 @@ mod tests {
             assert!(empty_directory(path).unwrap());
         }
         assert!(load_at(&anchor).unwrap().active.is_none());
+    }
+
+    #[test]
+    fn failed_rollback_keeps_source_and_does_not_block_next_startup() {
+        let (_root, mut dirs, anchor, target) = setup();
+        populate(&dirs);
+        let original = raw_paths(&dirs);
+        let transaction = journal(&dirs, &anchor, &target);
+        copy_verified(&transaction.moves[0]).unwrap();
+        copy_verified(&transaction.moves[1]).unwrap();
+        let unrelated = target.join("config/unrelated.txt");
+        fs::write(&unrelated, b"keep").unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_contents(&original);
+        assert_eq!(fs::read(&unrelated).unwrap(), b"keep");
+        // Cleanup of the independent cache directory still succeeds.
+        assert!(empty_directory(&target.join("cache")).unwrap());
+        let location = load_at(&anchor).unwrap();
+        assert!(!location.recovering());
+        assert!(location.pending_destination().is_none());
+        assert!(
+            location
+                .last_error
+                .unwrap()
+                .contains("Destination cleanup incomplete")
+        );
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_contents(&raw_paths(&dirs));
+    }
+
+    #[test]
+    fn unavailable_uncommitted_destination_keeps_original_location() {
+        let (_root, mut dirs, anchor, target) = setup();
+        populate(&dirs);
+        let original = raw_paths(&dirs);
+        let _transaction = journal(&dirs, &anchor, &target);
+        let missing = target.join("data");
+        fs::remove_file(missing.join(IDENTITY_NAME)).unwrap();
+        fs::remove_dir(&missing).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_contents(&original);
+        let location = load_at(&anchor).unwrap();
+        assert!(!location.recovering());
+        assert!(location.pending_destination().is_none());
+        assert!(location.last_error.unwrap().contains("cleanup skipped"));
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn cancelling_removes_only_new_destination_folders() {
+        let (_root, mut dirs, anchor, parent) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        populate(&dirs);
+        let sibling = parent.join("keep.txt");
+        fs::write(&sibling, b"keep").unwrap();
+        schedule_from_parent_at(&anchor, &dirs, &parent).unwrap();
+        assert!(parent.join("mint/config").is_dir());
+        cancel_at(&anchor).unwrap();
+        assert!(!parent.join("mint").exists());
+        assert_eq!(fs::read(sibling).unwrap(), b"keep");
+        assert!(load_at(&anchor).unwrap().pending_destination().is_none());
+        assert_contents(&raw_paths(&dirs));
+    }
+
+    #[test]
+    fn cancelling_preserves_preexisting_folders_and_markers() {
+        let (_root, mut dirs, anchor, parent) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        let root = parent.join("mint");
+        fs::create_dir_all(root.join("config")).unwrap();
+        fs::create_dir(root.join("data")).unwrap();
+        let config = checked_root(&root.join("config")).unwrap();
+        let id = directory_identity(&config, None).unwrap();
+        schedule_from_parent_at(&anchor, &dirs, &parent).unwrap();
+        cancel_at(&anchor).unwrap();
+        assert_eq!(
+            read_identity(&config.join(IDENTITY_NAME)).unwrap(),
+            Some(id)
+        );
+        assert!(root.join("data").is_dir());
+        assert!(!root.join("data").join(IDENTITY_NAME).exists());
+        assert!(!root.join("cache").exists());
+        assert!(root.is_dir());
+    }
+
+    #[test]
+    fn cancelling_preserves_new_unrelated_files_and_changed_identities() {
+        let (_root, mut dirs, anchor, parent) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        schedule_from_parent_at(&anchor, &dirs, &parent).unwrap();
+        let root = parent.join("mint");
+        let unrelated = root.join("config/keep.txt");
+        fs::write(&unrelated, b"keep").unwrap();
+        let marker = root.join("data").join(IDENTITY_NAME);
+        fs::write(&marker, "00000000000000000000000000000000").unwrap();
+        cancel_at(&anchor).unwrap();
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+        assert!(marker.exists());
+        assert!(!root.join("cache").exists());
+        assert!(load_at(&anchor).unwrap().pending_destination().is_none());
     }
 
     #[test]
@@ -1718,6 +2049,304 @@ mod tests {
         assert_eq!(
             read_identities(&paths, None).unwrap(),
             [id.to_owned(), id.to_owned(), id.to_owned()]
+        );
+    }
+
+    #[test]
+    fn cancelled_move_stays_cancelled_after_restart_and_can_be_rescheduled() {
+        let (root, mut dirs, anchor, parent) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        populate(&dirs);
+        let defaults = canonical_paths(&raw_paths(&dirs)).unwrap();
+        schedule_from_parent_at(&anchor, &dirs, &parent).unwrap();
+        cancel_at(&anchor).unwrap();
+        assert!(!parent.join("mint").exists());
+
+        let mut dirs = Dirs::from_path(root.path().join("default")).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_eq!(canonical_paths(&raw_paths(&dirs)).unwrap(), defaults);
+        assert_contents(&defaults);
+        assert!(load_at(&anchor).unwrap().pending_destination().is_none());
+
+        schedule_from_parent_at(&anchor, &dirs, &parent).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_contents(&raw_paths(&dirs));
+        assert_eq!(
+            raw_paths(&dirs),
+            canonical_paths(&custom_paths(&parent.join("mint"))).unwrap()
+        );
+    }
+
+    #[test]
+    fn cancelling_reset_keeps_custom_location_and_does_not_recreate_defaults() {
+        let (_root, mut dirs, anchor, target) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        let defaults = raw_paths(&dirs);
+        populate(&dirs);
+        schedule_at(&anchor, &dirs, Destination::Custom(target.clone())).unwrap();
+        let mut location = load_at(&anchor).unwrap();
+        location.pending.as_mut().unwrap().delete_old_empty_folders = true;
+        save(&anchor, &location).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        let custom = raw_paths(&dirs);
+        assert!(defaults.iter().all(|path| !path.exists()));
+
+        schedule_at(&anchor, &dirs, Destination::Default).unwrap();
+        cancel_at(&anchor).unwrap();
+        cancel_at(&anchor).unwrap(); // Cancellation is idempotent.
+        let mut dirs = Dirs {
+            config_dir: defaults[0].clone(),
+            cache_dir: defaults[1].clone(),
+            data_dir: defaults[2].clone(),
+        };
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_eq!(raw_paths(&dirs), custom);
+        assert_contents(&custom);
+        assert!(defaults.iter().all(|path| !path.exists()));
+        assert!(load_at(&anchor).unwrap().pending_destination().is_none());
+    }
+
+    #[test]
+    fn cancelling_legacy_pending_move_preserves_untracked_destination() {
+        let (_root, mut dirs, anchor, parent) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        schedule_from_parent_at(&anchor, &dirs, &parent).unwrap();
+        let paths = canonical_paths(&custom_paths(&parent.join("mint"))).unwrap();
+        let ids = read_identities(&paths, None).unwrap();
+        // Reproduce the on-disk journal format before ownership tracking existed.
+        let mut value = serde_json::to_value(load_at(&anchor).unwrap()).unwrap();
+        value["pending"]
+            .as_object_mut()
+            .unwrap()
+            .remove("prepared")
+            .unwrap();
+        fs::write(location_file(&anchor), serde_json::to_vec(&value).unwrap()).unwrap();
+        cancel_at(&anchor).unwrap();
+        assert!(load_at(&anchor).unwrap().pending_destination().is_none());
+        assert_eq!(read_identities(&paths, Some(&ids)).unwrap(), ids);
+        assert!(paths.iter().all(|path| path.is_dir()));
+    }
+
+    #[test]
+    fn failed_custom_to_custom_rollback_allows_a_fresh_relocation() {
+        let (root, mut dirs, anchor, first) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        populate(&dirs);
+        schedule_at(&anchor, &dirs, Destination::Custom(first.clone())).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        let original = raw_paths(&dirs);
+        let second = root.path().join("second");
+        fs::create_dir(&second).unwrap();
+        let transaction = journal(&dirs, &anchor, &second);
+        copy_verified(&transaction.moves[0]).unwrap();
+        copy_verified(&transaction.moves[1]).unwrap();
+        let changed = second.join("config/config.json");
+        fs::write(&changed, b"destination changed").unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_eq!(raw_paths(&dirs), original);
+        assert_contents(&original);
+        assert_eq!(fs::read(&changed).unwrap(), b"destination changed");
+        assert!(empty_directory(&second.join("cache")).unwrap());
+        let location = load_at(&anchor).unwrap();
+        assert!(!location.recovering());
+        assert!(location.pending_destination().is_none());
+        assert_eq!(location.custom_root(), first.canonicalize().ok().as_deref());
+        assert!(location.last_error.is_some());
+
+        let third = root.path().join("third");
+        fs::create_dir(&third).unwrap();
+        schedule_from_parent_at(&anchor, &dirs, &third).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_eq!(
+            raw_paths(&dirs),
+            canonical_paths(&custom_paths(&third.join("mint"))).unwrap()
+        );
+        assert_contents(&raw_paths(&dirs));
+        assert_eq!(fs::read(changed).unwrap(), b"destination changed");
+    }
+
+    #[test]
+    fn missing_source_identity_blocks_recovery_without_deleting_either_copy() {
+        let (_root, mut dirs, anchor, target) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        populate(&dirs);
+        let original = raw_paths(&dirs);
+        let transaction = journal(&dirs, &anchor, &target);
+        copy_verified(&transaction.moves[0]).unwrap();
+        let marker = dirs.config_dir.join(IDENTITY_NAME);
+        let identity = fs::read(&marker).unwrap();
+        fs::remove_file(&marker).unwrap();
+        assert!(activate_at(&mut dirs, &anchor).is_err());
+        assert!(load_at(&anchor).unwrap().recovering());
+        assert_contents(&original);
+        assert_eq!(
+            fs::read(target.join("config/config.json")).unwrap(),
+            b"settings"
+        );
+        assert!(!marker.exists());
+
+        fs::write(&marker, identity).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_contents(&raw_paths(&dirs));
+        assert!(!load_at(&anchor).unwrap().recovering());
+    }
+
+    #[test]
+    fn cancellation_cannot_discard_an_in_progress_migration_journal() {
+        let (_root, mut dirs, anchor, target) = setup();
+        activate_at(&mut dirs, &anchor).unwrap();
+        populate(&dirs);
+        let original = raw_paths(&dirs);
+        let transaction = journal(&dirs, &anchor, &target);
+        copy_verified(&transaction.moves[0]).unwrap();
+        let before = fs::read(location_file(&anchor)).unwrap();
+        assert!(cancel_at(&anchor).is_err());
+        assert_eq!(fs::read(location_file(&anchor)).unwrap(), before);
+        assert_contents(&original);
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_contents(&raw_paths(&dirs));
+        assert!(!load_at(&anchor).unwrap().recovering());
+    }
+
+    fn committed_cleanup_fixture(dirs: &mut Dirs, anchor: &Path, target: &Path) -> Transaction {
+        activate_at(dirs, anchor).unwrap();
+        populate(dirs);
+        let mut transaction = journal(dirs, anchor, target);
+        for movement in &transaction.moves {
+            copy_verified(movement).unwrap();
+        }
+        verify_copies(&transaction).unwrap();
+        transaction.committed = true;
+        let mut location = load_at(anchor).unwrap();
+        location.active = Some(Active {
+            root: fs::canonicalize(target).unwrap(),
+            ids: std::array::from_fn(|i| transaction.moves[i].target_id.clone()),
+        });
+        location.pending = None;
+        location.transaction = Some(transaction.clone());
+        save(anchor, &location).unwrap();
+        transaction
+    }
+
+    #[test]
+    fn final_verification_detects_changes_after_all_copies() {
+        let (_root, dirs, anchor, target) = setup();
+        populate(&dirs);
+        let transaction = journal(&dirs, &anchor, &target);
+        for movement in &transaction.moves {
+            copy_verified(movement).unwrap();
+        }
+        verify_copies(&transaction).unwrap();
+        let source = dirs.config_dir.join("config.json");
+        fs::write(&source, b"modified").unwrap();
+        assert!(verify_copies(&transaction).is_err());
+        fs::write(&source, b"settings").unwrap();
+        let destination = target.join("cache/blobs/mod");
+        fs::write(&destination, b"changed").unwrap();
+        assert!(verify_copies(&transaction).is_err());
+        fs::write(&destination, b"archive").unwrap();
+        verify_copies(&transaction).unwrap();
+        fs::write(target.join("data/unexpected"), b"keep").unwrap();
+        assert!(verify_copies(&transaction).is_err());
+        assert_contents(&raw_paths(&dirs));
+    }
+
+    #[test]
+    fn committed_cleanup_can_be_retried_on_restart() {
+        let (root, mut dirs, anchor, target) = setup();
+        let transaction = committed_cleanup_fixture(&mut dirs, &anchor, &target);
+        let keep = transaction.moves[0].source.join("unrelated");
+        fs::write(&keep, b"keep").unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert!(load_at(&anchor).unwrap().cleanup_pending());
+        assert_eq!(fs::read(&keep).unwrap(), b"keep");
+        fs::remove_file(&keep).unwrap();
+        let mut dirs = Dirs::from_path(root.path().join("default")).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert!(!load_at(&anchor).unwrap().recovering());
+        assert_contents(&raw_paths(&dirs));
+        for movement in &transaction.moves {
+            assert!(empty_directory(&movement.source).unwrap());
+        }
+    }
+
+    #[test]
+    fn keep_old_files_finishes_committed_cleanup_and_allows_another_move() {
+        let (root, mut dirs, anchor, target) = setup();
+        let transaction = committed_cleanup_fixture(&mut dirs, &anchor, &target);
+        let keep = transaction.moves[0].source.join("unrelated");
+        fs::write(&keep, b"keep").unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert!(load_at(&anchor).unwrap().cleanup_pending());
+        fs::write(dirs.config_dir.join("config.json"), b"live settings").unwrap();
+        keep_old_files_at(&anchor, &dirs).unwrap();
+        assert!(!load_at(&anchor).unwrap().recovering());
+        assert!(load_at(&anchor).unwrap().last_error.is_none());
+        assert_eq!(fs::read(&keep).unwrap(), b"keep");
+        assert_eq!(
+            fs::read(transaction.moves[0].source.join("config.json")).unwrap(),
+            b"settings"
+        );
+        let mut dirs = Dirs::from_path(root.path().join("default")).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_eq!(
+            fs::read(dirs.config_dir.join("config.json")).unwrap(),
+            b"live settings"
+        );
+        let second = root.path().join("another");
+        fs::create_dir(&second).unwrap();
+        schedule_at(&anchor, &dirs, Destination::Custom(second.clone())).unwrap();
+        let mut dirs = Dirs::from_path(root.path().join("default")).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert_eq!(
+            raw_paths(&dirs),
+            canonical_paths(&custom_paths(&second)).unwrap()
+        );
+        assert_eq!(
+            fs::read(dirs.config_dir.join("config.json")).unwrap(),
+            b"live settings"
+        );
+        assert_eq!(fs::read(&keep).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn keep_old_files_accepts_unavailable_source_but_not_changed_target() {
+        let (_root, mut dirs, anchor, target) = setup();
+        let transaction = committed_cleanup_fixture(&mut dirs, &anchor, &target);
+        let old = &transaction.moves[0].source;
+        fs::rename(old, old.with_file_name("offline-config")).unwrap();
+        activate_at(&mut dirs, &anchor).unwrap();
+        assert!(load_at(&anchor).unwrap().cleanup_pending());
+        let marker = dirs.config_dir.join(IDENTITY_NAME);
+        let original_id = fs::read(&marker).unwrap();
+        fs::remove_file(&marker).unwrap();
+        let before = fs::read(location_file(&anchor)).unwrap();
+        assert!(keep_old_files_at(&anchor, &dirs).is_err());
+        assert_eq!(fs::read(location_file(&anchor)).unwrap(), before);
+        fs::write(&marker, original_id).unwrap();
+        keep_old_files_at(&anchor, &dirs).unwrap();
+        assert!(!load_at(&anchor).unwrap().recovering());
+        assert_contents(&raw_paths(&dirs));
+        assert_eq!(
+            fs::read(old.with_file_name("offline-config").join("config.json")).unwrap(),
+            b"settings"
+        );
+    }
+
+    #[test]
+    fn keep_old_files_rejects_uncommitted_transaction() {
+        let (_root, dirs, anchor, target) = setup();
+        populate(&dirs);
+        let transaction = journal(&dirs, &anchor, &target);
+        copy_verified(&transaction.moves[0]).unwrap();
+        let before = fs::read(location_file(&anchor)).unwrap();
+        assert!(!load_at(&anchor).unwrap().cleanup_pending());
+        assert!(keep_old_files_at(&anchor, &dirs).is_err());
+        assert_eq!(fs::read(location_file(&anchor)).unwrap(), before);
+        assert_contents(&raw_paths(&dirs));
+        assert_eq!(
+            fs::read(target.join("config/config.json")).unwrap(),
+            b"settings"
         );
     }
 
