@@ -7,7 +7,7 @@ impl App {
             ui.horizontal(|ui| {
                 // Keep launching DRG next to the Crash Logger on the left.
                 ui.add_enabled_ui(
-                    self.install_state.integrate_rid.is_none()
+                    !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()
                         && self.install_state.update_rid.is_none()
                         && self.lint_state.lint_rid.is_none()
                         && self.update_state.self_update_rid.is_none()
@@ -51,7 +51,7 @@ impl App {
                 }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_enabled_ui(
-                    self.install_state.integrate_rid.is_none()
+                    !self.pak_fix_downloading() && self.install_state.integrate_rid.is_none()
                         && self.install_state.update_rid.is_none()
                         && self.lint_state.lint_rid.is_none()
                         && self.update_state.self_update_rid.is_none()
@@ -167,6 +167,7 @@ impl App {
                         }
                     },
                 );
+                self.show_pak_fix_download_progress(ui);
                 if self.install_state.integrate_rid.is_some() {
                     if ui.add(crate::gui::mint_text_button("Cancel")).clicked() {
                         self.install_state.integrate_rid.take().unwrap().handle.abort();

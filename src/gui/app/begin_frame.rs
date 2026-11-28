@@ -166,6 +166,7 @@ impl App {
         }
         // Preserve native text-edit undo while the user is typing.
         if !ctx.wants_keyboard_input()
+            && !self.pak_fix_downloading()
             && self.install_state.integrate_rid.is_none()
             && self.install_state.update_rid.is_none()
             && self.lint_state.lint_rid.is_none()

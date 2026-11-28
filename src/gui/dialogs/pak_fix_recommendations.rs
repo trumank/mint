@@ -1,6 +1,11 @@
 //! Profile-scoped recommendations for direct additions and imported groups/profiles.
+use super::pak_fix_identity::{
+    FixVersion, Identities, PakFixScan, Revision, git_blob, scan as scan_identities,
+    version as fix_version,
+};
 use crate::gui::*;
 use mint_lib::mod_replacements::{GameBranch, PakFixAction, PakFixRule, pak_fix_rules};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 
 #[derive(Clone)]
 struct Recommendation {
@@ -8,11 +13,13 @@ struct Recommendation {
     mod_id: String,
     source: ModSpecification,
     rule: &'static PakFixRule,
+    update: bool,
 }
 
 #[derive(Clone)]
 struct Scan {
-    revision: (u64, (u64, u64)),
+    revision: Revision,
+    generation: RequestID,
     profile_id: String,
     items: Vec<Recommendation>,
 }
@@ -56,24 +63,68 @@ fn entries<'a>(
     result
 }
 
-fn collect(data: &ModData, name: &str, store: &ModStore) -> Vec<Recommendation> {
-    let rules = pak_fix_rules();
-    if rules.is_empty() {
-        return Vec::new();
-    }
-    // Include disabled fixes in duplicate detection.
+fn matches_original(rule: &PakFixRule, mc: &ModConfig, store: &ModStore) -> bool {
+    let info = store.get_mod_info(&mc.spec);
+    let resolved = info
+        .as_ref()
+        .filter(|info| info.provider == "modio")
+        .map(|info| ModSpecification::new(info.resolution.url.0.clone()));
+    let version = resolved
+        .as_ref()
+        .and_then(|spec| store.get_version_name(spec));
+    rule.matches(
+        &mc.spec,
+        info.as_ref().map(|info| info.name.as_str()),
+        resolved.as_ref(),
+        version.as_deref(),
+    )
+}
+
+fn collect(
+    data: &ModData,
+    name: &str,
+    store: &ModStore,
+    identities: &Identities,
+) -> Vec<Recommendation> {
     let all_entries = entries(data, name, false);
-    let outstanding: Vec<_> = rules
+    let enabled = entries(data, name, true);
+    let mut outstanding = Vec::new();
+    let mut result = Vec::new();
+    for rule in pak_fix_rules()
         .iter()
         .filter(|rule| rule.branch == GameBranch::Release)
-        .filter(|rule| !all_entries.iter().any(|(_, mc)| rule.is_fix(&mc.spec)))
-        .collect();
-    if outstanding.is_empty() {
-        return Vec::new();
+    {
+        let installed: Vec<_> = all_entries
+            .iter()
+            .filter_map(|(group, mc)| {
+                fix_version(rule, &mc.spec, identities).map(|version| (*group, *mc, version))
+            })
+            .collect();
+        if installed.is_empty() {
+            outstanding.push(rule);
+        } else if let [(group, mc, FixVersion::Previous)] = installed.as_slice()
+            && (rule.action == PakFixAction::Replace
+                || enabled.iter().any(|(_, original)| {
+                    fix_version(rule, &original.spec, identities).is_none()
+                        && matches_original(rule, original, store)
+                }))
+        {
+            // Only a recognized previous blob may be upgraded. Multiple copies
+            // are ambiguous and should be resolved manually first.
+            result.push(Recommendation {
+                group: group.map(str::to_owned),
+                mod_id: mc.id.clone(),
+                source: mc.spec.clone(),
+                rule,
+                update: true,
+            });
+        }
     }
-    let mut result = Vec::new();
+    if outstanding.is_empty() {
+        return result;
+    }
     let mut seen = HashSet::new();
-    for (group, mc) in entries(data, name, true) {
+    for (group, mc) in enabled {
         let info = store.get_mod_info(&mc.spec);
         let resolved = info
             .as_ref()
@@ -95,6 +146,7 @@ fn collect(data: &ModData, name: &str, store: &ModStore) -> Vec<Recommendation> 
                     mod_id: mc.id.clone(),
                     source: mc.spec.clone(),
                     rule,
+                    update: false,
                 });
             }
         }
@@ -123,8 +175,12 @@ fn apply(
     profile_name: &str,
     item: &Recommendation,
     local_spec: &ModSpecification,
+    identities: &Identities,
 ) -> Result<(), String> {
     let rule = item.rule;
+    if item.update && fix_version(rule, &item.source, identities) != Some(FixVersion::Previous) {
+        return Err("The previous fix is no longer recognized; refusing to update it.".into());
+    }
     // A shared group is referenced by multiple profiles. Refuse to introduce
     // a duplicate in any of those profiles, not merely the displayed one.
     for name in data.profiles.keys() {
@@ -132,9 +188,13 @@ fn apply(
             data.profiles[name].mods.iter().any(|entry| matches!(entry, ModOrGroup::Group { group_name, .. } if group_name == group))
         });
         if affected
-            && entries(data, name, false)
-                .iter()
-                .any(|(_, mc)| rule.is_fix(&mc.spec))
+            && entries(data, name, false).iter().any(|(group, mc)| {
+                let target = item.update
+                    && *group == item.group.as_deref()
+                    && mc.id == item.mod_id
+                    && mc.spec == item.source;
+                !target && fix_version(rule, &mc.spec, identities).is_some()
+            })
         {
             return Err(format!(
                 "{} is already present in profile {name}",
@@ -155,7 +215,7 @@ fn apply(
             .iter()
             .position(|mc| mc.id == item.mod_id && mc.spec == item.source)
             .ok_or("The original mod changed or was removed.")?;
-        if rule.action == PakFixAction::Replace {
+        if item.update || rule.action == PakFixAction::Replace {
             // Keep the stable ID, member overrides, priority and user metadata.
             group.mods[index].spec = local_spec.clone();
         } else {
@@ -188,7 +248,7 @@ fn apply(
         let ModOrGroup::Individual(original) = &mut profile.mods[index] else {
             unreachable!()
         };
-        if rule.action == PakFixAction::Replace {
+        if item.update || rule.action == PakFixAction::Replace {
             original.spec = local_spec.clone();
         } else {
             let patch = patch_config(original, local_spec)?;
@@ -198,29 +258,46 @@ fn apply(
     Ok(())
 }
 
-// A single in-flight job, polled even when the recommendation window is closed.
+// A single request owned by the app, not egui temporary data. Cancellation is
+// cooperative: the request stays busy until its blocking worker has returned.
 const MAX_FIX_BYTES: u64 = 256 * 1024 * 1024;
 
+#[derive(Debug)]
 struct StagedFix {
     file: tempfile::NamedTempFile,
     destination: PathBuf,
     reuse_existing: bool,
 }
 
-#[derive(Clone)]
-struct DownloadJob {
+#[derive(Clone, Default)]
+struct DownloadProgress {
+    cancelled: std::sync::Arc<AtomicBool>,
+    bytes: std::sync::Arc<AtomicU64>,
+}
+
+impl DownloadProgress {
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(AtomicOrdering::Relaxed) {
+            Err("PAK fix download cancelled.".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(in crate::gui) struct DownloadJob {
     folder: PathBuf,
     profile_id: String,
+    revision: Revision,
     item: Recommendation,
-    result: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<Result<StagedFix, String>>>>,
+    progress: DownloadProgress,
+    ctx: egui::Context,
 }
 
-fn download_job_id() -> egui::Id {
-    egui::Id::new("elytras-local-pak-download")
-}
-
-fn download_job(ctx: &egui::Context) -> Option<DownloadJob> {
-    ctx.data(|d| d.get_temp(download_job_id()))
+#[derive(Debug)]
+pub struct PakFixDownload {
+    rid: RequestID,
+    result: Result<(StagedFix, Identities), String>,
 }
 
 fn fix_destination(folder: &std::path::Path, rule: &PakFixRule) -> Result<PathBuf, String> {
@@ -258,16 +335,20 @@ fn identical_file(left: &std::path::Path, right: &std::path::Path) -> std::io::R
     Ok(true)
 }
 
-fn stage_fix(folder: &std::path::Path, rule: &PakFixRule) -> Result<StagedFix, String> {
+fn stage_fix(
+    folder: &std::path::Path,
+    rule: &PakFixRule,
+    progress: &DownloadProgress,
+) -> Result<StagedFix, String> {
     use std::io::{Read, Write};
+    progress.check()?;
     let folder = folder
         .canonicalize()
         .map_err(|e| format!("Invalid local mods folder: {e}"))?;
     if !folder.is_dir() {
         return Err("Configure an existing local mods folder in Settings.".into());
     }
-    let destination = fix_destination(&folder, rule)?;
-    // Same filesystem, no PAK extension until validated and committed.
+    let mut destination = fix_destination(&folder, rule)?;
     let mut file = tempfile::NamedTempFile::new_in(&folder).map_err(|e| e.to_string())?;
     let response = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -278,37 +359,83 @@ fn stage_fix(folder: &std::path::Path, rule: &PakFixRule) -> Result<StagedFix, S
         .send()
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("Could not download {}: {e}", rule.replacement_name))?;
-    if response
-        .content_length()
-        .is_some_and(|len| len > MAX_FIX_BYTES)
+    if rule.blob.size == 0
+        || rule.blob.size > MAX_FIX_BYTES
+        || response
+            .content_length()
+            .is_some_and(|len| len != rule.blob.size)
     {
-        return Err("PAK fix exceeds the download size limit.".into());
+        return Err("PAK fix size does not match the pinned Git blob.".into());
     }
-    let size = std::io::copy(&mut response.take(MAX_FIX_BYTES + 1), file.as_file_mut())
-        .map_err(|e| format!("Could not write PAK fix: {e}"))?;
-    if size == 0 || size > MAX_FIX_BYTES {
-        return Err("PAK fix is empty or exceeds the download size limit.".into());
+    let mut response = response.take(rule.blob.size + 1);
+    let mut buffer = [0; 64 * 1024];
+    let mut size = 0_u64;
+    loop {
+        progress.check()?;
+        let count = response
+            .read(&mut buffer)
+            .map_err(|e| format!("Could not read PAK fix: {e}"))?;
+        if count == 0 {
+            break;
+        }
+        size += count as u64;
+        if size > rule.blob.size {
+            return Err("PAK fix exceeds expected size.".into());
+        }
+        file.as_file_mut()
+            .write_all(&buffer[..count])
+            .map_err(|e| e.to_string())?;
+        progress.bytes.store(size, AtomicOrdering::Relaxed);
+    }
+    progress.check()?;
+    if size != rule.blob.size {
+        return Err("Incomplete PAK fix download.".into());
     }
     file.as_file_mut().flush().map_err(|e| e.to_string())?;
     file.as_file().sync_all().map_err(|e| e.to_string())?;
+    let (oid, size) = git_blob(file.path()).map_err(|e| e.to_string())?;
+    if oid != rule.blob.oid || size != rule.blob.size {
+        return Err("Downloaded PAK does not match the pinned Git blob.".into());
+    }
     repak::PakBuilder::new()
         .reader(&mut std::io::BufReader::new(
             file.reopen().map_err(|e| e.to_string())?,
         ))
         .map_err(|e| format!("Downloaded file is not a readable PAK: {e}"))?;
-    let reuse_existing = match std::fs::symlink_metadata(&destination) {
-        Ok(_) => {
-            if !identical_file(file.path(), &destination).map_err(|e| e.to_string())? {
-                return Err(format!(
-                    "{} already exists with different contents. Move it aside before downloading the fix.",
-                    destination.display()
-                ));
-            }
-            true
+    progress.check()?;
+
+    // Keep the old file (possibly referenced by other profiles or undo history).
+    // If the canonical filename is occupied by different bytes, use a stable
+    // content-qualified name in the same configured local mods folder.
+    let reusable = |path: &std::path::Path| -> Result<Option<bool>, String> {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => identical_file(file.path(), path)
+                .map(Some)
+                .map_err(|e| e.to_string()),
+            Ok(_) => Ok(Some(false)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e.to_string()),
     };
+    if reusable(&destination)? == Some(false) {
+        let stem = destination
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|name| name.strip_suffix("_P.pak"))
+            .ok_or("Invalid fix filename")?;
+        destination = folder.join(format!("{stem}_{}_P.pak", rule.blob.oid));
+    }
+    let reuse_existing = match reusable(&destination)? {
+        Some(true) => true,
+        Some(false) => {
+            return Err(format!(
+                "{} already exists with different contents. No file was overwritten.",
+                destination.display()
+            ));
+        }
+        None => false,
+    };
+    progress.check()?;
     Ok(StagedFix {
         file,
         destination,
@@ -321,6 +448,7 @@ fn same_recommendation(a: &Recommendation, b: &Recommendation) -> bool {
         && a.group == b.group
         && a.source == b.source
         && a.rule.replacement == b.rule.replacement
+        && a.update == b.update
 }
 
 fn show_pak_fix_confirmation(ctx: &egui::Context) {
@@ -330,7 +458,7 @@ fn show_pak_fix_confirmation(ctx: &egui::Context) {
     };
     let mut open = true;
     let mut dismissed = false;
-    egui::Window::new("Fix added")
+    egui::Window::new("PAK fix")
         .id(id.with("window"))
         .open(&mut open)
         .collapsible(false)
@@ -348,48 +476,40 @@ fn show_pak_fix_confirmation(ctx: &egui::Context) {
     }
 }
 
-impl App {
-    pub(in crate::gui) fn poll_pak_fix_download(&mut self, ctx: &egui::Context) {
-        show_pak_fix_confirmation(ctx);
-        let Some(job) = download_job(ctx) else {
-            return;
-        };
-        let result = match job.result.lock() {
-            Ok(receiver) => match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(Err("PAK download worker stopped unexpectedly.".into()))
-                }
-            },
-            Err(_) => Some(Err("PAK download worker failed.".into())),
-        };
-        let Some(result) = result else {
-            ctx.request_repaint_after(Duration::from_millis(200));
-            return;
-        };
-        ctx.data_mut(|d| d.remove::<DownloadJob>(download_job_id()));
-        let result = result.and_then(|staged| {
-            if !self.state.config.elytras_pak_fix_recommendations
-                || self.state.config.local_mod_folder.as_ref() != Some(&job.folder)
-                || self.install_state.integrate_rid.is_some()
+impl PakFixDownload {
+    pub(in crate::gui) fn receive(self, app: &mut App) {
+        if !app
+            .install_state
+            .pak_fix_download
+            .as_ref()
+            .is_some_and(|job| job.rid == self.rid)
+        {
+            return; // Stale request completion; dropping it also drops the temp file.
+        }
+        let job = app.install_state.pak_fix_download.take().unwrap().state;
+        let ctx = job.ctx.clone();
+        // A cancelled blocking task is kept busy until it has actually stopped.
+        let result = job.progress.check().and(self.result).and_then(|(staged, identities)| {
+            if !app.state.config.elytras_pak_fix_recommendations
+                || app.state.config.local_mod_folder.as_ref() != Some(&job.folder)
+                || !app.can_start_pak_fix_download()
             {
-                return Err("Fix addition cancelled: settings changed or an installation started.".into());
+                return Err("Fix addition cancelled: settings changed or another operation started.".into());
             }
-            let profile_name = self.state.mod_data.active_profile.clone();
-            if !self.state.mod_data.profiles.get(&profile_name).is_some_and(|p| p.id == job.profile_id)
-                || !collect(&self.state.mod_data, &profile_name, &self.state.store)
+            let profile_name = app.state.mod_data.active_profile.clone();
+            let revision = (app.state.mod_data.revision(), app.state.store.metadata_revision());
+            if revision != job.revision
+                || !app.state.mod_data.profiles.get(&profile_name).is_some_and(|p| p.id == job.profile_id)
+                || !collect(&app.state.mod_data, &profile_name, &app.state.store, &identities)
                     .iter().any(|item| same_recommendation(item, &job.item))
             {
                 return Err("Fix addition cancelled: the original profile or recommendation changed.".into());
             }
             let path = staged.destination.to_str().ok_or("Unsupported local PAK path.")?.to_owned();
             let local_spec = ModSpecification::new(path);
-            let before = self.state.mod_data.deref().deref().clone();
+            let before = app.state.mod_data.deref().deref().clone();
             let mut next = before.clone();
-            apply(&mut next, &profile_name, &job.item, &local_spec)?;
-            // Never replace an existing PAK. If it existed at download time,
-            // check it again before reusing it (including changes during the job).
+            apply(&mut next, &profile_name, &job.item, &local_spec, &identities)?;
             let created = if staged.reuse_existing {
                 if !identical_file(staged.file.path(), &staged.destination).map_err(|e| e.to_string())? {
                     return Err("The existing PAK changed during download. Try again.".into());
@@ -400,26 +520,30 @@ impl App {
                     .map_err(|e| format!("Could not save PAK without overwriting an existing file: {e}"))?;
                 true
             };
-            *self.state.mod_data.deref_mut().deref_mut() = next;
-            if let Err(error) = self.state.mod_data.save() {
-                *self.state.mod_data.deref_mut().deref_mut() = before;
+            *app.state.mod_data.deref_mut().deref_mut() = next;
+            if let Err(error) = app.state.mod_data.save() {
+                *app.state.mod_data.deref_mut().deref_mut() = before;
                 if created && let Err(cleanup) = std::fs::remove_file(&staged.destination) {
                     return Err(format!("Could not save mod list: {error}; could not remove downloaded PAK: {cleanup}"));
                 }
                 return Err(format!("Could not save mod list: {error}"));
             }
-            let store = self.state.store.clone();
-            let ctx = ctx.clone();
+            let store = app.state.store.clone();
+            let refresh_ctx = ctx.clone();
             std::thread::spawn(move || {
                 store.refresh_local_files(&[local_spec]);
-                ctx.request_repaint();
+                refresh_ctx.request_repaint();
             });
             Ok(format!("{} {} in {}", if created { "Downloaded" } else { "Reused" }, job.item.rule.replacement_name, staged.destination.display()))
         });
-        self.status_state.last_action = Some(match result {
+        app.install_state.pak_fix_identities = None;
+        app.status_state.last_action = Some(match result {
             Ok(message) => {
-                let confirmation =
-                    format!("{} was added successfully.", job.item.rule.replacement_name);
+                let confirmation = format!(
+                    "{} was {} successfully.",
+                    job.item.rule.replacement_name,
+                    if job.item.update { "updated" } else { "added" }
+                );
                 ctx.data_mut(|data| {
                     data.insert_temp(egui::Id::new("elytras-pak-fix-added"), confirmation)
                 });
@@ -429,13 +553,66 @@ impl App {
         });
         ctx.request_repaint();
     }
+}
+
+impl App {
+    pub(in crate::gui) fn pak_fix_downloading(&self) -> bool {
+        self.install_state.pak_fix_download.is_some()
+    }
+
+    fn can_start_pak_fix_download(&self) -> bool {
+        !self.pak_fix_downloading()
+            && self.install_state.integrate_rid.is_none()
+            && self.install_state.update_rid.is_none()
+            && self.lint_state.lint_rid.is_none()
+            && self.update_state.self_update_rid.is_none()
+            && self.resolve_state.resolve_mod_rid.is_none()
+            && self.resolve_state.pending_replacement_addition.is_none()
+            && self.pending_group_files == 0
+            && !self.needs_restart
+    }
+
+    pub(in crate::gui) fn show_pak_fix_download_progress(&mut self, ui: &mut Ui) {
+        let Some(job) = &self.install_state.pak_fix_download else {
+            return;
+        };
+        let progress = &job.state.progress;
+        let cancelled = progress.cancelled.load(AtomicOrdering::Relaxed);
+        if ui
+            .add_enabled(
+                !cancelled,
+                mint_text_button(if cancelled {
+                    "Cancelling..."
+                } else {
+                    "Cancel fix download"
+                }),
+            )
+            .clicked()
+        {
+            progress.cancelled.store(true, AtomicOrdering::Relaxed);
+        }
+        let bytes = progress.bytes.load(AtomicOrdering::Relaxed);
+        let total = job.state.item.rule.blob.size;
+        ui.add(
+            egui::ProgressBar::new((bytes as f32 / total.max(1) as f32).min(1.0))
+                .desired_width(110.0)
+                .show_percentage(),
+        );
+        ui.ctx().request_repaint_after(Duration::from_millis(150));
+    }
+
+    pub(in crate::gui) fn poll_pak_fix_download(&mut self, ctx: &egui::Context) {
+        show_pak_fix_confirmation(ctx);
+    }
 
     pub(in crate::gui) fn show_pak_fix_recommendations(&mut self, ui: &mut Ui, profile_name: &str) {
         let Some(profile) = self.state.mod_data.profiles.get(profile_name) else {
             return;
         };
-        let key = ui.make_persistent_id(("pak-fix-recommendations", &profile.id));
+        let profile_id = profile.id.clone();
+        let key = ui.make_persistent_id(("pak-fix-recommendations", &profile_id));
         if !self.state.config.elytras_pak_fix_recommendations {
+            self.install_state.pak_fix_identities = None;
             ui.data_mut(|d| d.insert_temp(key.with("open"), false));
             return;
         }
@@ -443,14 +620,48 @@ impl App {
             self.state.mod_data.revision(),
             self.state.store.metadata_revision(),
         );
+        if !self
+            .install_state
+            .pak_fix_identities
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.revision == revision)
+        {
+            if self.install_state.pak_fix_scan.is_none() && !self.pak_fix_downloading() {
+                PakFixScan::send(self, ui.ctx(), revision);
+            }
+            ui.weak("Checking PAK fixes...");
+            return;
+        }
+        let snapshot = self.install_state.pak_fix_identities.as_ref().unwrap();
+        let generation = snapshot.rid;
+        let identities = match &snapshot.result {
+            Ok(ids) => ids,
+            Err(error) => {
+                ui.label(error);
+                if ui.button("Retry PAK check").clicked() {
+                    self.install_state.pak_fix_identities = None;
+                }
+                return;
+            }
+        };
         let scan = ui
             .data(|d| d.get_temp::<Scan>(key.with("scan")))
-            .filter(|scan| scan.revision == revision && scan.profile_id == profile.id)
+            .filter(|scan| {
+                scan.revision == revision
+                    && scan.generation == generation
+                    && scan.profile_id == profile_id
+            })
             .unwrap_or_else(|| {
                 let scan = Scan {
                     revision,
-                    profile_id: profile.id.clone(),
-                    items: collect(&self.state.mod_data, profile_name, &self.state.store),
+                    generation,
+                    profile_id: profile_id.clone(),
+                    items: collect(
+                        &self.state.mod_data,
+                        profile_name,
+                        &self.state.store,
+                        identities,
+                    ),
                 };
                 ui.data_mut(|d| d.insert_temp(key.with("scan"), scan.clone()));
                 scan
@@ -470,14 +681,12 @@ impl App {
         {
             open = true;
         }
-        let folder = self
-            .state
-            .config
-            .local_mod_folder
-            .clone()
-            .filter(|path| path.is_dir());
-        let downloading = download_job(ui.ctx()).is_some();
+        // Rendering must not probe the filesystem. The download worker
+        // canonicalizes and validates this directory before network I/O.
+        let folder = self.state.config.local_mod_folder.clone();
+        let downloading = self.pak_fix_downloading();
         let mut selected = None;
+        let mut recheck = false;
         if open {
             egui::Window::new("Recommended mod fixes")
                 .id(key.with("window"))
@@ -507,6 +716,9 @@ impl App {
                             "https://github.com/Elytras/drg-pakfixes",
                         );
                         ui.weak("Review fixes after updating a mod.");
+                        if ui.add_enabled(!downloading, mint_text_button("Recheck files")).clicked() {
+                            recheck = true;
+                        }
                     });
                     ui.separator();
                     egui::ScrollArea::vertical()
@@ -517,10 +729,12 @@ impl App {
                             for (index, item) in scan.items.iter().enumerate() {
                                 let rule = item.rule;
                                 ui.push_id(index, |ui| {
-                                    let (kind, action) = match rule.action {
-                                        PakFixAction::Replace => ("Replacement", "Replace mod"),
-                                        PakFixAction::PatchAbove | PakFixAction::PatchAnywhere => {
-                                            ("Add-on patch", "Add fix PAK")
+                                    let (kind, action) = if item.update {
+                                        ("Update available", "Update fix PAK")
+                                    } else {
+                                        match rule.action {
+                                            PakFixAction::Replace => ("Replacement", "Replace mod"),
+                                            PakFixAction::PatchAbove | PakFixAction::PatchAnywhere => ("Add-on patch", "Add fix PAK"),
                                         }
                                     };
                                     let card_fill = ui.visuals().faint_bg_color;
@@ -557,13 +771,13 @@ impl App {
                                                 .wrap(),
                                             );
                                             ui.horizontal_wrapped(|ui| {
-                                                let can_add = folder.is_some()
-                                                    && !downloading
-                                                    && self.install_state.integrate_rid.is_none();
+                                                let can_add = folder.is_some() && self.can_start_pak_fix_download();
                                                 let response = ui
                                                     .add_enabled(can_add, mint_text_button(action));
                                                 let response =
-                                                    if rule.action == PakFixAction::Replace {
+                                                    if item.update {
+                                                        response.on_hover_text("Update this entry; the old file is kept on disk")
+                                                    } else if rule.action == PakFixAction::Replace {
                                                         response.on_hover_text("Replace the mod")
                                                     } else {
                                                         response
@@ -584,15 +798,25 @@ impl App {
         ui.data_mut(|d| {
             d.insert_temp(key.with("open"), open);
         });
+        if recheck && selected.is_none() {
+            self.install_state.pak_fix_identities = None;
+            ui.ctx().request_repaint();
+            return;
+        }
         if let Some(index) = selected {
             let item = scan.items[index].clone();
             let Some(folder) = folder else {
                 return;
             };
-            if download_job(ui.ctx()).is_some() || self.install_state.integrate_rid.is_some() {
+            if !self.can_start_pak_fix_download() {
                 return;
             }
-            let fresh = collect(&self.state.mod_data, profile_name, &self.state.store);
+            let fresh = collect(
+                &self.state.mod_data,
+                profile_name,
+                &self.state.store,
+                identities,
+            );
             if self.state.mod_data.active_profile != profile_name
                 || !fresh
                     .iter()
@@ -603,23 +827,50 @@ impl App {
                 ));
                 return;
             }
-            let (sender, receiver) = std::sync::mpsc::channel();
-            let job = DownloadJob {
-                folder,
-                profile_id: scan.profile_id.clone(),
-                item,
-                result: std::sync::Arc::new(std::sync::Mutex::new(receiver)),
-            };
-            let worker_folder = job.folder.clone();
-            let rule = job.item.rule;
+            let revision = (
+                self.state.mod_data.revision(),
+                self.state.store.metadata_revision(),
+            );
+            let specs = crate::mod_identity::all_specs(&self.state.mod_data);
+            let rid = self.request_counter.next();
+            let progress = DownloadProgress::default();
+            let worker_progress = progress.clone();
+            let worker_folder = folder.clone();
+            let rule = item.rule;
             let ctx = ui.ctx().clone();
-            ui.ctx().data_mut(|d| d.insert_temp(download_job_id(), job));
-            self.status_state.last_action = None;
-            std::thread::spawn(move || {
-                let result = stage_fix(&worker_folder, rule);
-                let _ = sender.send(result);
-                ctx.request_repaint();
+            let worker_ctx = ctx.clone();
+            let tx = self.tx.clone();
+            let handle = tokio::spawn(async move {
+                let result = tokio::task::spawn_blocking(move || {
+                    let staged = stage_fix(&worker_folder, rule, &worker_progress)?;
+                    worker_progress.check()?;
+                    let identities = scan_identities(&specs);
+                    worker_progress.check()?;
+                    Ok((staged, identities))
+                })
+                .await
+                .unwrap_or_else(|err| Err(format!("PAK fix worker failed: {err}")));
+                let _ = tx
+                    .send(message::Message::PakFixDownload(PakFixDownload {
+                        rid,
+                        result,
+                    }))
+                    .await;
+                worker_ctx.request_repaint();
             });
+            self.install_state.pak_fix_download = Some(MessageHandle {
+                rid,
+                handle,
+                state: DownloadJob {
+                    folder,
+                    profile_id: scan.profile_id.clone(),
+                    revision,
+                    item,
+                    progress,
+                    ctx,
+                },
+            });
+            self.status_state.last_action = None;
             ui.ctx().request_repaint();
         }
     }
@@ -641,7 +892,77 @@ mod tests {
     }
 
     fn apply(data: &mut ModData, name: &str, item: &Recommendation) -> Result<(), String> {
-        super::apply(data, name, item, &local_fix(item.rule))
+        let spec = local_fix(item.rule);
+        let identities = HashMap::from([(spec.url.clone(), item.rule.blob.oid.clone())]);
+        super::apply(data, name, item, &spec, &identities)
+    }
+
+    #[test]
+    fn updates_only_known_previous_blob_and_preserves_entry_state() {
+        let (mut original, mut item) = recommendation(None, "Enemy Radar Fix");
+        let mut updated_rule = item.rule.clone();
+        let old_oid = "a".repeat(40);
+        updated_rule
+            .previous_blobs
+            .push(mint_lib::mod_replacements::PakFixBlob {
+                oid: old_oid.clone(),
+                size: 100,
+            });
+        item.rule = Box::leak(Box::new(updated_rule));
+        original.spec = ModSpecification::new("/mods/renamed-old-fix.pak".into());
+        original.enabled = false;
+        item.source = original.spec.clone();
+        item.update = true;
+        let mut data = ModData::default();
+        data.profiles
+            .get_mut("default")
+            .unwrap()
+            .mods
+            .push(ModOrGroup::Individual(original.clone()));
+        let spec = local_fix(item.rule);
+        assert!(super::apply(&mut data, "default", &item, &spec, &HashMap::new()).is_err());
+        let identities = HashMap::from([(original.spec.url.clone(), old_oid)]);
+        super::apply(&mut data, "default", &item, &spec, &identities).unwrap();
+        assert_eq!(data.profiles["default"].mods.len(), 1);
+        let ModOrGroup::Individual(mc) = &data.profiles["default"].mods[0] else {
+            panic!()
+        };
+        assert_eq!(mc.id, original.id);
+        assert_eq!(mc.priority, original.priority);
+        assert_eq!(mc.enabled, original.enabled);
+        assert_eq!(mc.description, original.description);
+        assert_eq!(mc.spec, spec);
+    }
+
+    #[test]
+    fn download_rejects_deleted_local_mod_folder_before_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("mods");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::remove_dir(&folder).unwrap();
+        let (_, item) = recommendation(None, "Enemy Radar Fix");
+        let error = stage_fix(&folder, item.rule, &DownloadProgress::default()).unwrap_err();
+        assert!(error.starts_with("Invalid local mods folder:"), "{error}");
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn download_rejects_local_mod_folder_replaced_by_file_before_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("mods");
+        std::fs::write(&folder, b"keep me").unwrap();
+        let (_, item) = recommendation(None, "Enemy Radar Fix");
+        let error = stage_fix(&folder, item.rule, &DownloadProgress::default()).unwrap_err();
+        assert!(error.contains("existing local mods folder"), "{error}");
+        assert_eq!(std::fs::read(&folder).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn cancellation_is_checked_before_commit() {
+        let progress = DownloadProgress::default();
+        assert!(progress.check().is_ok());
+        progress.cancelled.store(true, AtomicOrdering::Relaxed);
+        assert!(progress.check().is_err());
     }
 
     #[test]
@@ -693,6 +1014,7 @@ mod tests {
             mod_id: original.id.clone(),
             source: original.spec.clone(),
             rule,
+            update: false,
         };
         (original, recommendation)
     }

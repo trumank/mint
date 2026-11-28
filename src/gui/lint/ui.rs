@@ -56,7 +56,8 @@ impl App {
                 &self.lint_state.lint_selected_mods,
                 self.lint_state.lint_focus.as_ref(),
             );
-            let can_run = self.update_state.check_updates_rid.is_none()
+            let can_run = !self.pak_fix_downloading()
+                && self.update_state.check_updates_rid.is_none()
                 && self.install_state.integrate_rid.is_none()
                 && self.lint_state.lint_rid.is_none()
                 && valid_scope.is_ok();

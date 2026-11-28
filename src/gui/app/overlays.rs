@@ -9,20 +9,26 @@ impl App {
         #[cfg(all(feature = "hook", target_os = "windows"))]
         self.startup_crash_reporter_update.show(ctx);
         self.show_provider_parameters(ctx);
-        self.show_profile_windows(ctx);
+        if !self.pak_fix_downloading() {
+            self.show_profile_windows(ctx);
+        }
         let local_mod_folder = self.state.config.local_mod_folder.clone();
-        if missing_local_files::show(
-            ctx,
-            self.state.mod_data.deref_mut().deref_mut(),
-            local_mod_folder.as_deref(),
-        ) {
+        if !self.pak_fix_downloading()
+            && missing_local_files::show(
+                ctx,
+                self.state.mod_data.deref_mut().deref_mut(),
+                local_mod_folder.as_deref(),
+            )
+        {
             self.state.mod_data.save().unwrap();
             self.edit_history
                 .reset(&self.state.mod_data, self.state.mod_data.revision());
         }
         self.show_settings(ctx);
         folder_import::tick(self, ctx);
-        folder_import::show_preview(self, ctx);
+        if !self.pak_fix_downloading() {
+            folder_import::show_preview(self, ctx);
+        }
         self.show_lints_toggle(ctx);
         self.show_lint_report(ctx);
         // Check the configured installation without accessing the disk every frame.

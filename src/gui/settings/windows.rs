@@ -100,6 +100,9 @@ impl App {
     }
 
     pub(in crate::gui) fn show_settings(&mut self, ctx: &egui::Context) {
+        if self.pak_fix_downloading() {
+            return;
+        }
         let mut auto_save_local_folder: Option<(String, bool)> = None;
         let mut rescan_folder = false;
         if let Some(window) = &mut self.settings_window {
@@ -341,7 +344,7 @@ impl App {
                         let config = &mut self.state.config;
                         if ui
                             .add(toggle_switch(&mut config.elytras_pak_fix_recommendations))
-                            .on_hover_text("Suggest version-specific PAK fixes from Elytras' GitHub. Off by default. Does not affect normal mod replacements or remove installed fixes.")
+                            .on_hover_text("Automatically recommends compatible PAK fixes from Elytras for mods in your active profile. Fixes are only downloaded and added with your approval.")
                             .changed()
                         {
                             if let Err(error) = config.save() {

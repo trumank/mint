@@ -22,6 +22,8 @@ pub struct MessageHandle<S> {
 
 #[derive(Debug)]
 pub enum Message {
+    PakFixScan(crate::gui::dialogs::pak_fix_identity::PakFixScan),
+    PakFixDownload(crate::gui::dialogs::pak_fix_recommendations::PakFixDownload),
     GroupFiles {
         target: crate::gui::group_controls::GroupDestination,
         position: crate::gui::group_controls::GroupFilePosition,
@@ -67,6 +69,8 @@ impl Message {
                     }
                 }
             }
+            Self::PakFixScan(msg) => msg.receive(app),
+            Self::PakFixDownload(msg) => msg.receive(app),
             Self::ResolveMods(msg) => msg.receive(app),
             Self::Integrate(msg) => msg.receive(app),
             Self::FetchModProgress(msg) => msg.receive(app),

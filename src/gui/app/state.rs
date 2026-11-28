@@ -34,6 +34,11 @@ pub(in crate::gui) struct LintUiState {
 }
 
 pub(in crate::gui) struct InstallUiState {
+    pub(in crate::gui) pak_fix_download:
+        Option<MessageHandle<crate::gui::dialogs::pak_fix_recommendations::DownloadJob>>,
+    pub(in crate::gui) pak_fix_scan: Option<MessageHandle<()>>,
+    pub(in crate::gui) pak_fix_identities:
+        Option<crate::gui::dialogs::pak_fix_identity::IdentitySnapshot>,
     pub(in crate::gui) integrate_rid:
         Option<MessageHandle<HashMap<ModSpecification, SpecFetchProgress>>>,
     // Tracks only installations started by Update Cache, not manual installations.
@@ -51,6 +56,9 @@ impl Default for InstallUiState {
     fn default() -> Self {
         Self {
             integrate_rid: None,
+            pak_fix_download: None,
+            pak_fix_scan: None,
+            pak_fix_identities: None,
             cache_install_rid: None,
             cache_install_notice: None,
             cache_install_details: None,
@@ -112,6 +120,9 @@ mod tests {
 
         let install = InstallUiState::default();
         assert!(install.integrate_rid.is_none());
+        assert!(install.pak_fix_download.is_none());
+        assert!(install.pak_fix_scan.is_none());
+        assert!(install.pak_fix_identities.is_none());
         assert!(install.update_rid.is_none());
         assert!(install.cache_install_rid.is_none());
         assert!(matches!(

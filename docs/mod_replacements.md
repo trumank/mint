@@ -147,16 +147,33 @@ Only regular-release fixes are recommended; experimental-only fixes are not
 shown. The dialog requires explicitly choosing an action. A configured, existing local mods folder is required. Accepting a fix downloads
 and validates its PAK immediately, saves it directly in that folder, and adds
 the local path to the profile instead of using the HTTP provider or blob cache.
-An existing identical file is reused; a different file is never overwritten.
-Local fixes do not receive automatic HTTP updates. Existing HTTP entries are
-not migrated automatically. A matching fix filename already present in the profile
-suppresses the suggestion (even if disabled); enable or reposition it manually
-if necessary. Shared group changes affect all profiles referencing the group;
-the dialog warns about this and refuses duplicates in any affected profile.
+A verified existing file is reused; a different file is never overwritten.
+If the usual filename is occupied by different contents, a content-qualified
+filename is used in the same folder. Existing HTTP entries are not migrated.
+Local standalone PAKs are recognized by their Git blob content ID, including
+renamed files; an unrelated file with the same name no longer suppresses a fix.
+The scan runs on a worker after profile or metadata revisions change, or via
+**Recheck files**. Only files with a known blob size need to be hashed. A known
+fix already present (even disabled) suppresses a duplicate. Exact old upstream
+`main` URLs are recognized as unverified legacy entries, not silently updated.
+Shared group changes affect every profile referencing the group, and duplicates
+in any affected profile are refused.
+
+When a newer bundled fix explicitly lists a previous blob, **Update fix PAK**
+changes the existing entry in place, preserving its ID, priority, enabled state
+and user metadata. Add-ons still require a matching enabled original. Old files
+are retained for other profiles and undo history; they are never overwritten
+or automatically deleted. Unrecognized or modified copies cannot be upgraded
+as trusted fixes. The catalog does not automatically follow upstream changes.
+The download uses an application request ID, displays progress and allows
+cooperative cancellation; conflicting install/cache/lint/update and profile
+editing actions are guarded while the worker finishes.
 
 Each fix has `original_name`, optional canonical mod.io `original`, `versions`
 and/or `modfiles` for exact cached mod.io versions, optional exact `aliases` for
-local or HTTP filenames, `replacement` (a direct Elytras PAK URL),
+local or HTTP filenames, `replacement` (a commit-pinned Elytras PAK URL),
+`blob` (`oid`, the 40-character Git blob SHA-1, and `size`, the exact byte count),
+optional `previous_blobs` (the same shape, for reviewed safe upgrades),
 `replacement_name`, `action` (`replace`, `patch_above`, `patch_anywhere`),
 `branch` (`release` or `experimental`), and optional `description` / `enabled`.
 Name aliases ignore case, file extension, `_P`, spaces/underscores/hyphens;
@@ -168,6 +185,20 @@ priority is already the maximum representable value, the add-on is rejected.
 A replacement preserves
 existing entry identity, priority, enable state and user metadata.
 
-There is no automatic game build detection. The bundled rules are a snapshot of the upstream README. An upstream update to an
-original mod can invalidate an installed patch: review it after updates. Consult upstream notes for
-build-specific compatibility, and update the JSON/rebuild as fixes evolve.
+Every bundled PAK URL is pinned to a full 40-character lowercase Git commit ID.
+The current snapshot is [Elytras `2f85916`](https://github.com/Elytras/drg-pakfixes/commit/2f85916a331dbd5bfcdb4c63bbd1995b1cb7af35).
+Branches, tags and shortened commit IDs are rejected. When updating compatibility
+rules, check the README at the new commit and update the matching PAK URLs,
+blob IDs and sizes together. Move an old blob into `previous_blobs` only after
+reviewing whether upgrading it is safe. The downloaded bytes must match the
+pinned Git blob and parse as a PAK. The Git object ID is a content identity,
+not a substitute for a separate cryptographic signature. Existing local PAKs
+are not automatically replaced.
+
+The two rule categories are deserialized and validated independently. A malformed
+PAK category cannot disable mod.io replacements, and vice versa. Invalid JSON
+syntax or invalid top-level configuration still fails closed for both.
+
+There is no automatic game build detection. An upstream update to an original
+mod can invalidate an installed patch: review it after updates. Consult upstream
+notes for build-specific compatibility, and update the JSON/rebuild as fixes evolve.

@@ -20,6 +20,15 @@ pub enum GameBranch {
     Experimental,
 }
 
+/// Git's content identity: SHA-1 over `blob <size>\0` followed by the bytes.
+/// The pinned commit and the expected size are checked separately.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PakFixBlob {
+    pub oid: String,
+    pub size: u64,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PakFixRule {
@@ -36,6 +45,10 @@ pub struct PakFixRule {
     #[serde(default)]
     pub aliases: Vec<String>,
     pub replacement: String,
+    pub blob: PakFixBlob,
+    /// Older exact blobs explicitly approved for upgrade to this rule.
+    #[serde(default)]
+    pub previous_blobs: Vec<PakFixBlob>,
     pub replacement_name: String,
     pub action: PakFixAction,
     pub branch: GameBranch,
@@ -43,7 +56,21 @@ pub struct PakFixRule {
     pub description: String,
 }
 
-const RELEASE_ROOT: &str = "https://github.com/Elytras/drg-pakfixes/raw/main/";
+const ELYTRAS_RAW_ROOT: &str = "https://github.com/Elytras/drg-pakfixes/raw/";
+
+// A rule must reference a full, immutable Git commit, not a branch or tag.
+// The compatibility metadata and PAK must come from the same upstream snapshot.
+fn pinned_pak_path(url: &str) -> Option<&str> {
+    let (commit, path) = url.strip_prefix(ELYTRAS_RAW_ROOT)?.split_once('/')?;
+    if commit.len() != 40
+        || !commit
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    Some(path)
+}
 
 fn filename(value: &str) -> &str {
     value.rsplit(['/', '\\']).next().unwrap_or(value)
@@ -89,7 +116,7 @@ impl PakFixRule {
         resolved: Option<&ModSpecification>,
         version_label: Option<&str>,
     ) -> bool {
-        if self.is_fix(spec) {
+        if spec.url == self.replacement {
             return false;
         }
         if spec.dependency_identity().is_some()
@@ -126,6 +153,8 @@ impl PakFixRule {
         })
     }
 
+    /// Legacy filename hint, not proof of content identity. Profile duplicate
+    /// checks use exact Git blob IDs instead.
     pub fn is_fix(&self, spec: &ModSpecification) -> bool {
         // Also recognize a downloaded local copy or an alternate raw URL.
         // Query/fragment separators only have URL semantics for HTTP sources.
@@ -141,23 +170,34 @@ impl PakFixRule {
 
 pub(super) fn validate(rules: &[PakFixRule]) -> Result<(), String> {
     let mut destinations = HashSet::new();
+    let mut blobs = HashSet::new();
     for rule in rules {
-        let valid_path = rule
-            .replacement
-            .strip_prefix(RELEASE_ROOT)
-            .is_some_and(|path| {
-                let path = match rule.branch {
-                    GameBranch::Release => Some(path),
-                    GameBranch::Experimental => path.strip_prefix("experimental/"),
-                };
-                path.is_some_and(|name| {
-                    name.ends_with("_P.pak")
-                        && name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-                })
+        let valid_path = pinned_pak_path(&rule.replacement).is_some_and(|path| {
+            let path = match rule.branch {
+                GameBranch::Release => Some(path),
+                GameBranch::Experimental => path.strip_prefix("experimental/"),
+            };
+            path.is_some_and(|name| {
+                name.ends_with("_P.pak")
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            })
+        });
+        let valid_blobs = std::iter::once(&rule.blob)
+            .chain(&rule.previous_blobs)
+            .all(|blob| {
+                blob.size > 0
+                    && blob.size <= 256 * 1024 * 1024
+                    && blob.oid.len() == 40
+                    && blob
+                        .oid
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    && blobs.insert(blob.oid.as_str())
             });
         if !valid_path
+            || !valid_blobs
             || rule.original_name.trim().is_empty()
             || rule.replacement_name.trim().is_empty()
             || rule.original.as_ref().is_some_and(|url| !valid_modio(url))
@@ -165,7 +205,8 @@ pub(super) fn validate(rules: &[PakFixRule]) -> Result<(), String> {
             || (rule.original.is_some() && rule.versions.is_empty() && rule.modfiles.is_empty())
             || rule.versions.iter().any(|v| v.trim().is_empty())
             || rule.aliases.iter().any(|a| normalized_name(a).is_empty())
-            || !destinations.insert(rule.replacement.as_str())
+            // Different revisions still download to the same local filename.
+            || !destinations.insert(filename(&rule.replacement).to_ascii_lowercase())
         {
             return Err(format!(
                 "Invalid or duplicate PAK fix for {}",
@@ -189,6 +230,69 @@ mod tests {
             .iter()
             .find(|r| r.replacement_name == name)
             .unwrap()
+    }
+
+    #[test]
+    fn shipped_pak_urls_use_full_commit_ids() {
+        let rules = pak_fix_rules();
+        assert!(!rules.is_empty());
+        assert!(
+            rules
+                .iter()
+                .all(|rule| pinned_pak_path(&rule.replacement).is_some())
+        );
+        assert!(validate(rules).is_ok());
+    }
+
+    #[test]
+    fn mutable_refs_and_invalid_commit_ids_are_rejected() {
+        let original = rule("Combined Presets Fix");
+        for reference in [
+            "main",
+            "master",
+            "v1.0",
+            "2f85916",
+            "gggggggggggggggggggggggggggggggggggggggg",
+        ] {
+            let mut invalid = original.clone();
+            invalid.replacement = format!("{ELYTRAS_RAW_ROOT}{reference}/CombinedPresetsFix_P.pak");
+            assert!(validate(&[invalid]).is_err(), "accepted {reference}");
+        }
+    }
+
+    #[test]
+    fn different_commits_cannot_target_the_same_local_pak() {
+        let original = rule("Combined Presets Fix").clone();
+        let mut duplicate = original.clone();
+        let alternate = if original
+            .replacement
+            .contains("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        {
+            "b".repeat(40)
+        } else {
+            "a".repeat(40)
+        };
+        duplicate.replacement = format!("{ELYTRAS_RAW_ROOT}{alternate}/CombinedPresetsFix_P.pak");
+        assert_ne!(original.replacement, duplicate.replacement);
+        assert!(validate(&[duplicate.clone()]).is_ok());
+        assert!(validate(&[original, duplicate]).is_err());
+    }
+
+    #[test]
+    fn invalid_or_overlapping_blob_identities_are_rejected() {
+        let original = rule("Enemy Radar Fix");
+        let mut invalid = original.clone();
+        invalid.blob.oid = "bad".into();
+        assert!(validate(&[invalid]).is_err());
+        let mut invalid = original.clone();
+        invalid.blob.size = 0;
+        assert!(validate(&[invalid]).is_err());
+        let mut invalid = original.clone();
+        invalid.previous_blobs.push(original.blob.clone());
+        assert!(validate(&[invalid]).is_err());
+        let mut other = rule("Combined Presets Fix").clone();
+        other.blob = original.blob.clone();
+        assert!(validate(&[original.clone(), other]).is_err());
     }
 
     #[test]

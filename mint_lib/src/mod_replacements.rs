@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::{collections::HashSet, sync::OnceLock};
 
 mod pak_fixes;
-pub use pak_fixes::{GameBranch, PakFixAction, PakFixRule};
+pub use pak_fixes::{GameBranch, PakFixAction, PakFixBlob, PakFixRule};
 
 const EMBEDDED_RULES: &str = include_str!("../../assets/config/mod_replacements.json");
 
@@ -30,11 +30,15 @@ pub struct ReplacementRule {
 struct Config {
     #[serde(default = "default_true")]
     enabled: bool,
-    #[serde(default)]
-    replacements: Vec<ReplacementRule>,
-    #[serde(default)]
-    pak_fixes: Vec<PakFixRule>,
+    #[serde(default = "empty_rules")]
+    replacements: serde_json::Value,
+    #[serde(default = "empty_rules")]
+    pak_fixes: serde_json::Value,
 }
+fn empty_rules() -> serde_json::Value {
+    serde_json::Value::Array(Vec::new())
+}
+
 fn default_true() -> bool {
     true
 }
@@ -56,18 +60,18 @@ fn valid_modio(url: &str) -> bool {
         && !slug.contains('?')
         && version.is_none_or(|v| !v.is_empty() && !v.contains('?'))
 }
-fn parse_config(raw: &str) -> Result<Config, String> {
-    let mut config: Config = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+// Parse the envelope first, then deserialize and validate each rule category
+// independently. A malformed category cannot disable its valid sibling.
+fn parse_json(raw: &str) -> Result<Vec<ReplacementRule>, String> {
+    let config: Config = serde_json::from_str(raw).map_err(|error| error.to_string())?;
     if !config.enabled {
-        config.replacements.clear();
-        config.pak_fixes.clear();
-        return Ok(config);
+        return Ok(Vec::new());
     }
-    config.replacements.retain(|rule| rule.enabled);
-    config.pak_fixes.retain(|rule| rule.enabled);
-    pak_fixes::validate(&config.pak_fixes)?;
+    let mut rules: Vec<ReplacementRule> =
+        serde_json::from_value(config.replacements).map_err(|error| error.to_string())?;
+    rules.retain(|rule| rule.enabled);
     let mut seen = HashSet::new();
-    for rule in &config.replacements {
+    for rule in &rules {
         if !valid_modio(&rule.original) || !valid_modio(&rule.replacement) {
             return Err(format!(
                 "Invalid DRG mod.io URL in replacement rule for {}",
@@ -90,8 +94,8 @@ fn parse_config(raw: &str) -> Result<Config, String> {
         }
     }
     // A chain or duplicate source would cause repeated prompts / ambiguity.
-    for rule in &config.replacements {
-        for other in &config.replacements {
+    for rule in &rules {
+        for other in &rules {
             if !std::ptr::eq(rule, other) && same_mod(&rule.original, &other.original) {
                 return Err(format!(
                     "Overlapping replacement sources: {} and {}",
@@ -106,11 +110,19 @@ fn parse_config(raw: &str) -> Result<Config, String> {
             }
         }
     }
-    Ok(config)
+    Ok(rules)
 }
 
-fn parse_json(raw: &str) -> Result<Vec<ReplacementRule>, String> {
-    Ok(parse_config(raw)?.replacements)
+fn parse_pak_json(raw: &str) -> Result<Vec<PakFixRule>, String> {
+    let config: Config = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    if !config.enabled {
+        return Ok(Vec::new());
+    }
+    let mut rules: Vec<PakFixRule> =
+        serde_json::from_value(config.pak_fixes).map_err(|error| error.to_string())?;
+    rules.retain(|rule| rule.enabled);
+    pak_fixes::validate(&rules)?;
+    Ok(rules)
 }
 
 /// External fixes are advisory only and never satisfy mod.io dependencies.
@@ -118,12 +130,10 @@ pub fn pak_fix_rules() -> &'static [PakFixRule] {
     static RULES: OnceLock<Vec<PakFixRule>> = OnceLock::new();
     RULES
         .get_or_init(|| {
-            parse_config(EMBEDDED_RULES)
-                .map(|config| config.pak_fixes)
-                .unwrap_or_else(|error| {
-                    tracing::error!("Invalid embedded mod_replacements.json: {error}");
-                    Vec::new()
-                })
+            parse_pak_json(EMBEDDED_RULES).unwrap_or_else(|error| {
+                tracing::error!("Invalid embedded mod_replacements.json: {error}");
+                Vec::new()
+            })
         })
         .as_slice()
 }
@@ -162,8 +172,21 @@ pub fn satisfies_alternative(installed: &ModSpecification, required: &ModSpecifi
 mod tests {
     use super::*;
     #[test]
+    fn invalid_rule_categories_are_isolated() {
+        let mut config: serde_json::Value = serde_json::from_str(EMBEDDED_RULES).unwrap();
+        config["pak_fixes"] = serde_json::json!([{"unexpected": true}]);
+        assert!(!parse_json(&config.to_string()).unwrap().is_empty());
+        assert!(parse_pak_json(&config.to_string()).is_err());
+        let mut config: serde_json::Value = serde_json::from_str(EMBEDDED_RULES).unwrap();
+        config["replacements"] = serde_json::json!("invalid");
+        assert!(parse_json(&config.to_string()).is_err());
+        assert!(!parse_pak_json(&config.to_string()).unwrap().is_empty());
+    }
+
+    #[test]
     fn shipped_rules_are_valid() {
         parse_json(EMBEDDED_RULES).unwrap();
+        parse_pak_json(EMBEDDED_RULES).unwrap();
     }
     #[test]
     fn configured_rules_are_forward_only_and_pins_match() {

@@ -73,6 +73,7 @@ self_update = { version = "0.42.0", default-features = false, features = ["archi
 semver = "1.0.26"
 serde.workspace = true
 serde_json.workspace = true
+sha1 = "0.10.6"
 sha2 = "0.10.9"
 steamlocate.workspace = true
 task-local-extensions = "0.1.4"

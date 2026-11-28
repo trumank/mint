@@ -3,6 +3,9 @@ use crate::gui::*;
 
 impl App {
     pub(in crate::gui) fn show_update_window(&mut self, ctx: &egui::Context) {
+        if self.pak_fix_downloading() {
+            return;
+        }
         if let (Some(update), Some(update_time)) = (
             self.update_state.available_update.as_ref(),
             self.update_state.show_update_time,

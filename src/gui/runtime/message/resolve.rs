@@ -26,6 +26,12 @@ impl ResolveMods {
         specs: Vec<ModSpecification>,
         is_dependency: bool,
     ) {
+        if app.pak_fix_downloading() {
+            app.status_state.last_action = Some(LastAction::failure(
+                "Finish or cancel the PAK fix download first.".into(),
+            ));
+            return;
+        }
         if !is_dependency && specs.iter().any(|spec| spec.replacement_rule().is_some()) {
             if app.resolve_state.resolve_mod_rid.is_some()
                 || app.resolve_state.pending_replacement_addition.is_some()
@@ -67,6 +73,12 @@ impl ResolveMods {
         is_dependency: bool,
         from_bitfix: bool,
     ) {
+        if app.pak_fix_downloading() {
+            app.status_state.last_action = Some(LastAction::failure(
+                "Finish or cancel the PAK fix download first.".into(),
+            ));
+            return;
+        }
         // Reject even mixed lists before inserting anything into the active profile.
         if !from_bitfix && specs.iter().any(crate::gui::bitfix_menu::is_lua_spec) {
             app.status_state.last_action = Some(LastAction::failure(
