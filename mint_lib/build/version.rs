@@ -479,19 +479,46 @@ pub fn write_generated(out_dir: &Path, info: &BuildVersion) -> std::io::Result<(
 mod tests {
     use super::*;
     use std::env;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static NEXT_TEST_DIR: AtomicUsize = AtomicUsize::new(0);
+
+    fn test_dir_at(prefix: &str, timestamp: u128) -> PathBuf {
+        loop {
+            // Windows can return identical timestamps to concurrent test threads.
+            let sequence = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+            let path = env::temp_dir().join(format!(
+                "{prefix}-{}-{timestamp}-{sequence}",
+                std::process::id()
+            ));
+            // Claim the directory exclusively, including across stale test runs.
+            match fs::create_dir(&path) {
+                Ok(()) => return path,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    panic!(
+                        "Could not create test directory {}: {error}",
+                        path.display()
+                    )
+                }
+            }
+        }
+    }
+
+    fn test_dir(prefix: &str) -> PathBuf {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        test_dir_at(prefix, timestamp)
+    }
 
     struct Repo(PathBuf);
     impl Repo {
         fn new() -> Self {
-            let unique = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path =
-                env::temp_dir().join(format!("mintfixed-version-{}-{unique}", std::process::id()));
-            fs::create_dir_all(path.join("src")).unwrap();
-            let repo = Self(path);
+            let repo = Self(test_dir("mintfixed-version"));
+            fs::create_dir(repo.0.join("src")).unwrap();
             repo.git(&["init", "-q"]);
             repo.git(&["config", "user.name", "Mint Test"]);
             repo.git(&["config", "user.email", "test@mintfixed.invalid"]);
@@ -527,6 +554,16 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn same_timestamp_test_directories_are_unique() {
+        let first = Repo(test_dir_at("mintfixed-version-collision", 0));
+        let second = Repo(test_dir_at("mintfixed-version-collision", 0));
+        assert_ne!(first.0, second.0);
+        fs::write(first.0.join("marker"), "first").unwrap();
+        assert!(!second.0.join("marker").exists());
+        assert!(second.0.is_dir());
     }
 
     #[test]
@@ -615,8 +652,7 @@ mod tests {
 
     #[test]
     fn without_git_uses_cargo_fallback() {
-        let path = env::temp_dir().join(format!("mintfixed-no-git-{}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
+        let path = test_dir("mintfixed-no-git");
         assert_eq!(
             resolve(&path, "0.2.10", None).unwrap().display,
             "mintfixed 0.2.10 (version metadata unavailable)"
@@ -656,8 +692,7 @@ mod tests {
             assert!(ReleaseNumber::from_tag(bad).is_none(), "{bad}");
         }
         assert!(ReleaseNumber::from_tag("mintfixed_1.4-beta.1").is_some());
-        let path = env::temp_dir().join(format!("mintfixed-escape-{}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
+        let path = test_dir("mintfixed-escape");
         write_generated(
             &path,
             &BuildVersion {
