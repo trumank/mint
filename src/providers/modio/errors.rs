@@ -30,6 +30,9 @@ fn unavailable_modio_response(error: &modio::Error) -> bool {
 /// Only suppress errors representing an unavailable *specific mod*, never
 /// OAuth errors, rate limits, network failures, or general API failures.
 pub(crate) fn is_unavailable_error(error: &ProviderError) -> bool {
+    if error.is_expired_modio_token() {
+        return false;
+    }
     match error {
         ProviderError::NoModsForNameId { .. } => true,
         ProviderError::DrgModioError { source } => match source {
@@ -90,6 +93,18 @@ pub enum DrgModioError {
 }
 
 impl DrgModioError {
+    pub(crate) fn is_expired_token(&self) -> bool {
+        match self {
+            Self::GenericModioError { source }
+            | Self::CheckFailed { source }
+            | Self::FetchModFilesFailed { source, .. }
+            | Self::FetchModFileFailed { source, .. }
+            | Self::FetchModFailed { source, .. }
+            | Self::FetchDependenciesFailed { source, .. } => source.error_ref() == Some(11005),
+            Self::MissingOauthToken | Self::GenericError { .. } => false,
+        }
+    }
+
     pub fn opt_mod_id(&self) -> Option<u32> {
         match self {
             DrgModioError::FetchModFilesFailed { mod_id, .. }

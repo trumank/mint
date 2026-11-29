@@ -327,10 +327,11 @@ impl<M: DrgModio + Send + Sync> ModioProvider<M> {
                         );
                         mark_unavailable(&cache, &spec.url);
                     }
-                    // Anything else (network, rate limit, auth) may pass, so
-                    // the mod isn't flagged, but it must be asked again next
-                    // time, see last_update_time below. The strict setting
-                    // makes it fail the update instead.
+                    // An expired token requires user action, even in non-strict mode.
+                    Err(error) if error.is_expired_modio_token() => return Err(error),
+                    // Other failures may pass, so the mod isn't flagged, but it
+                    // must be asked again next time, see last_update_time below.
+                    // The strict setting makes it fail the update instead.
                     Err(error) if recheck_only.contains(&spec) => {
                         warn!(
                             "could not recheck unavailable mod {}; asking again later ({error})",

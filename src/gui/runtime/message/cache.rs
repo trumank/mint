@@ -64,7 +64,9 @@ impl UpdateCache {
                             );
                             store.mark_modio_unavailable(spec);
                         }
-                        Err(error) if strict => return Err(error),
+                        Err(error) if strict || error.is_expired_modio_token() => {
+                            return Err(error);
+                        }
                         // Counted in `remaining` below and reported there.
                         Err(error) => {
                             warn!("could not recover metadata for {} ({error})", spec.url);
@@ -152,8 +154,10 @@ impl UpdateCache {
                 }
                 Err(e) => {
                     error!("{}", e);
-                    app.status_state.problematic_mod_id = e.opt_mod_id();
-                    app.status_state.last_action = Some(LastAction::failure(e.to_string()));
+                    if !app.report_expired_modio_token(&e) {
+                        app.status_state.problematic_mod_id = e.opt_mod_id();
+                        app.status_state.last_action = Some(LastAction::failure(e.to_string()));
+                    }
                 }
             }
             for location in unavailable_details.iter().flatten() {

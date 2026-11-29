@@ -133,6 +133,16 @@ pub enum ProviderError {
 }
 
 impl ProviderError {
+    /// mod.io error reference 11005 means an expired or revoked access token.
+    /// Do not confuse other authentication or permission errors with expiry.
+    pub(crate) fn is_expired_modio_token(&self) -> bool {
+        match self {
+            Self::DrgModioError { source } => source.is_expired_token(),
+            Self::ModCtxtModioError { source, .. } => source.error_ref() == Some(11005),
+            _ => false,
+        }
+    }
+
     pub fn opt_mod_id(&self) -> Option<u32> {
         match self {
             ProviderError::DrgModioError { source } => source.opt_mod_id(),

@@ -112,8 +112,16 @@ impl LintMods {
                 }
                 Err(e) => {
                     error!("{}", e);
-                    app.status_state.problematic_mod_id = e.opt_mod_id();
-                    app.status_state.last_action = Some(LastAction::failure(e.to_string()));
+                    let expired_token = match &e {
+                        IntegrationError::ProviderError { source } => {
+                            app.report_expired_modio_token(source)
+                        }
+                        _ => false,
+                    };
+                    if !expired_token {
+                        app.status_state.problematic_mod_id = e.opt_mod_id();
+                        app.status_state.last_action = Some(LastAction::failure(e.to_string()));
+                    }
                 }
             }
             app.lint_state.lint_rid = None;

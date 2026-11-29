@@ -348,6 +348,79 @@ mod http_tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
+    #[tokio::test]
+    async fn expired_token_classification_uses_api_error_reference() {
+        use crate::providers::ProviderError;
+
+        for (status, error_ref, expected) in [
+            (401, 11005, true),
+            (401, 11002, false),
+            (403, 11004, false),
+            (404, 15000, false),
+            (429, 11008, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let host = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0_u8; 2048];
+                let _ = socket.read(&mut request).await.unwrap();
+                let body = format!(
+                    r#"{{"error":{{"code":{status},"error_ref":{error_ref},"message":"test error"}}}}"#
+                );
+                let response = format!(
+                    "HTTP/1.1 {status} Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let client = modio::Modio::host(
+                host,
+                modio::Credentials::with_token("".to_owned(), "test-token"),
+                reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build(),
+            )
+            .unwrap();
+            let error: ProviderError =
+                tokio::time::timeout(Duration::from_secs(5), DrgModio::check(&client))
+                    .await
+                    .unwrap()
+                    .unwrap_err()
+                    .into();
+            assert_eq!(
+                error.is_expired_modio_token(),
+                expected,
+                "error ref {error_ref}"
+            );
+            assert!(!crate::providers::modio::is_unavailable_error(&error));
+            let ProviderError::DrgModioError {
+                source: DrgModioError::CheckFailed { source },
+            } = error
+            else {
+                panic!("expected a failed mod.io probe");
+            };
+            let fetch_error: ProviderError = DrgModioError::FetchModFailed {
+                source,
+                url: "https://mod.io/g/drg/m/test".into(),
+                mod_id: 42,
+            }
+            .into();
+            assert_eq!(fetch_error.is_expired_modio_token(), expected);
+            assert_eq!(
+                crate::providers::modio::is_unavailable_error(&fetch_error),
+                status == 404
+            );
+            let ProviderError::DrgModioError {
+                source: DrgModioError::FetchModFailed { source, .. },
+            } = fetch_error
+            else {
+                panic!("expected a mod fetch error");
+            };
+            let download_error = ProviderError::ModCtxtModioError { source, mod_id: 42 };
+            assert_eq!(download_error.is_expired_modio_token(), expected);
+            server.await.unwrap();
+        }
+    }
+
     // A local HTTP stub: no live mod.io network and no external mock crates.
     async fn server(
         statuses: Vec<u16>,

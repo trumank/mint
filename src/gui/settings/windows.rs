@@ -3,7 +3,32 @@ use crate::gui::*;
 
 use super::appdata::appdata_location_settings;
 
+const EXPIRED_MODIO_TOKEN_MESSAGE: &str = "Your mod.io access token has expired or been revoked. Please generate a new token and enter it above.";
+
 impl App {
+    /// Report account-level failures without highlighting a particular mod.
+    pub(in crate::gui) fn report_expired_modio_token(&mut self, error: &ProviderError) -> bool {
+        if !error.is_expired_modio_token() {
+            return false;
+        }
+        self.status_state.problematic_mod_id = None;
+        let mut action = LastAction::failure("mod.io access token expired or revoked".into());
+        action.details = Some(format!(
+            "Your mod.io access token has expired or been revoked. Please generate a new token and update it in the token configuration window.\n\nTechnical details (mod.io error 11005): {error}"
+        ));
+        self.status_state.last_action = Some(action);
+
+        if self.window_provider_parameters.is_none()
+            && let Some(factory) =
+                ModStore::get_provider_factories().find(|factory| factory.id == "modio")
+        {
+            let mut window = WindowProviderParameters::new(factory, &self.state);
+            window.check_error = Some(EXPIRED_MODIO_TOKEN_MESSAGE.into());
+            self.window_provider_parameters = Some(window);
+        }
+        true
+    }
+
     pub(in crate::gui) fn show_provider_parameters(&mut self, ctx: &egui::Context) {
         let Some(window) = &mut self.window_provider_parameters else {
             return;
@@ -26,7 +51,12 @@ impl App {
                         return;
                     }
                     Err(e) => {
-                        window.check_error = Some(e.to_string());
+                        tracing::warn!("mod.io credential validation failed: {e}");
+                        window.check_error = Some(if e.is_expired_modio_token() {
+                            EXPIRED_MODIO_TOKEN_MESSAGE.into()
+                        } else {
+                            e.to_string()
+                        });
                     }
                 }
                 window.check_rid = None;
@@ -77,11 +107,22 @@ impl App {
                             if window.check_rid.is_some() {
                                 ui.spinner();
                             }
-                            if let Some(error) = &window.check_error {
-                                ui.colored_label(ui.visuals().error_fg_color, error);
-                            }
                         },
                     );
+                    if let Some(error) = &window.check_error {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(error).color(ui.visuals().error_fg_color),
+                            )
+                            .wrap(),
+                        );
+                        if error == EXPIRED_MODIO_TOKEN_MESSAGE {
+                            ui.hyperlink_to(
+                                "Generate a new mod.io token",
+                                "https://mod.io/me/access",
+                            );
+                        }
+                    }
                 });
             });
         if check {
