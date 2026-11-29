@@ -70,9 +70,10 @@ impl App {
                     .details
                     .clone()
                     .unwrap_or_else(|| match &action.status {
-                        LastActionStatus::Success(message) | LastActionStatus::Failure(message) => {
-                            message.clone()
-                        }
+                        LastActionStatus::Success(message)
+                        | LastActionStatus::Failure(message)
+                        | LastActionStatus::Info(message)
+                        | LastActionStatus::Warning(message) => message.clone(),
                     })
             })
         } else {

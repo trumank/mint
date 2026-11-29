@@ -26,6 +26,7 @@ pub(super) fn show_create<E, N>(
     if valid && (clicked || is_committed(&field)) {
         entries.add_new(&candidate);
         *modified = true;
+        crate::gui::LastAction::queue_success(ui.ctx(), format!("Created profile \"{candidate}\""));
         editor.new_name.clear();
         ui.memory_mut(|mem| mem.close_popup());
     }
@@ -77,6 +78,10 @@ pub(super) fn show_rename<E, N>(
                 editor.rename_picker_open = false;
                 editor.rename_success =
                     Some(format!("Renamed profile \"{current}\" to \"{candidate}\"."));
+                crate::gui::LastAction::queue_success(
+                    ui.ctx(),
+                    format!("Renamed profile \"{current}\" to \"{candidate}\""),
+                );
             }
             if let Some(message) = &editor.rename_success {
                 ui.colored_label(egui::Color32::from_rgb(100, 200, 120), message);
@@ -146,6 +151,10 @@ pub(super) fn show_duplicate<E, N>(
                 editor.duplicate_success = Some(format!(
                     "Duplicated profile \"{target}\" as \"{requested}\"."
                 ));
+                crate::gui::LastAction::queue_success(
+                    ui.ctx(),
+                    format!("Duplicated profile \"{target}\" as \"{requested}\""),
+                );
             }
             if let Some(message) = &editor.duplicate_success {
                 ui.colored_label(egui::Color32::from_rgb(100, 200, 120), message);
@@ -190,6 +199,10 @@ pub(super) fn show_delete<E, N>(
                     {
                         entries.remove_selected();
                         *modified = true;
+                        crate::gui::LastAction::queue_success(
+                            ui.ctx(),
+                            format!("Deleted profile \"{target}\""),
+                        );
                         editor.delete_target = None;
                         ui.memory_mut(|mem| mem.close_popup());
                     }

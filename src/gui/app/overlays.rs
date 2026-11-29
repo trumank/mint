@@ -25,6 +25,9 @@ impl App {
             )
         {
             self.state.mod_data.save().unwrap();
+            self.status_state.last_action = Some(LastAction::success(
+                "Relinked missing local mod file(s)".into(),
+            ));
             self.edit_history
                 .reset(&self.state.mod_data, self.state.mod_data.revision());
         }

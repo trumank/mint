@@ -57,6 +57,7 @@ pub(super) fn decorate_name(
         if ui.button("Copy file path").clicked() {
             ui.ctx()
                 .copy_text(absolute_path(spec).to_string_lossy().into_owned());
+            crate::gui::LastAction::queue_success(ui.ctx(), "File path copied to clipboard".into());
             ui.close_menu();
         }
     });

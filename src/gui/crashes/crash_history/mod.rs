@@ -251,6 +251,7 @@ impl CrashHistory {
                                                     ui.ctx().copy_text(
                                                         report.path.display().to_string(),
                                                     );
+                                                    crate::gui::LastAction::queue_success(ui.ctx(), "Crash report path copied to clipboard".into());
                                                 }
                                                 if ui.button("Open report").clicked()
                                                     && let Err(error) = opener::open(&report.path)

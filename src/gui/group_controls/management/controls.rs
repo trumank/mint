@@ -233,6 +233,7 @@ pub(in crate::gui) fn controls(
                 }
                 Err(error) => {
                     export_editor.success = None;
+                    crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
                     export_editor.error = Some(error);
                 }
             }
@@ -262,6 +263,7 @@ pub(in crate::gui) fn controls(
                 import_editor.pending = None;
                 import_editor.name.clear();
                 import_editor.success = None;
+                crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
                 import_editor.error = Some(error);
             }
         }
@@ -330,7 +332,10 @@ pub(in crate::gui) fn controls(
                             success_message = Some(message);
                             egui::DragAndDrop::clear_payload(ui.ctx());
                         }
-                        Err(error) => import_editor.error = Some(error),
+                        Err(error) => {
+                            crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
+                            import_editor.error = Some(error);
+                        }
                     }
                 }
             }

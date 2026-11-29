@@ -87,7 +87,10 @@ impl App {
             });
         match choice {
             None => self.resolve_state.pending_replacement_addition = Some(pending),
-            Some(Choice::Cancel) => {}
+            Some(Choice::Cancel) => {
+                self.status_state.last_action =
+                    Some(LastAction::info("Mod addition cancelled".into()));
+            }
             Some(selected) => {
                 let same_profile = self
                     .state

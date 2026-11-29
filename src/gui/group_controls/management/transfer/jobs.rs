@@ -21,6 +21,7 @@ pub(super) fn poll_package_jobs(
                 }
                 Err(error) => {
                     export_editor.success = None;
+                    crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
                     export_editor.error = Some(error);
                 }
             }
@@ -43,7 +44,10 @@ pub(super) fn poll_package_jobs(
                     import_editor.bundle_path = None;
                     *requested_import_name = Some(name);
                 }
-                Err(error) => import_editor.error = Some(error),
+                Err(error) => {
+                    crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
+                    import_editor.error = Some(error);
+                }
             }
         } else {
             ui.ctx()

@@ -40,11 +40,14 @@ impl App {
                                 opener::open("steam://rungameid/548430")
                                     .map_err(|err| err.to_string())
                             };
-                            if let Err(err) = result {
-                                self.status_state.last_action = Some(LastAction::failure(format!(
-                                    "Failed to launch DRG: {err}"
-                                )));
-                            }
+                            self.status_state.last_action = Some(match result {
+                                Ok(()) => LastAction::info(if self.args.is_some() {
+                                    "Requested DRG launch using custom command".into()
+                                } else {
+                                    "Requested DRG launch through Steam".into()
+                                }),
+                                Err(err) => LastAction::failure(format!("Failed to launch DRG: {err}")),
+                            });
                         }
                     },
                 );
@@ -185,13 +188,15 @@ impl App {
                         if self.install_state.cache_install_rid.take().is_some() {
                             let notice = self.install_state.cache_install_notice.take()
                                 .unwrap_or_else(|| "Cache updated".to_string());
-                            let mut action = LastAction::failure(format!(
+                            let mut action = LastAction::info(format!(
                                 "{notice}; installation cancelled"
                             ));
                             action.details = self.install_state.cache_install_details.take()
                                 .map(|details| format!("{details}\n\nInstallation cancelled"));
                             action.unavailable_locations = std::mem::take(&mut self.install_state.cache_install_locations);
                             self.status_state.last_action = Some(action);
+                        } else {
+                            self.status_state.last_action = Some(LastAction::info("Installation cancelled".into()));
                         }
                     }
                     ui.spinner();
@@ -201,7 +206,7 @@ impl App {
                         self.install_state.update_rid.take().unwrap().handle.abort();
                         self.install_state.cache_recovery_progress = None;
                         self.install_state.cache_recovery_last_advance = None;
-                        self.status_state.last_action = Some(LastAction::failure("Cache update cancelled".to_string()));
+                        self.status_state.last_action = Some(LastAction::info("Cache update cancelled".to_string()));
                     }
                     ui.spinner();
                 }
@@ -284,15 +289,28 @@ impl App {
                                     self.status_state.status_locations.clear();
                                     self.status_state.live_unavailable_details = false;
                                 }
+                            } else if self.resolve_state.resolve_mod_rid.is_some() || self.lint_state.lint_rid.is_some() {
+                                let progress = if self.resolve_state.resolve_mod_rid.is_some() {
+                                    "Resolving mods and dependencies..."
+                                } else {
+                                    "Running lint checks..."
+                                };
+                                if status_message(ui, progress) {
+                                    self.status_state.status_details = Some(progress.to_owned());
+                                    self.status_state.status_locations.clear();
+                                    self.status_state.live_unavailable_details = false;
+                                }
                             } else if let Some(last_action) = &self.status_state.last_action {
                                 // Hide the badge as well if no room remains for it.
                                 if ui.available_width() >= 64.0 {
                                     let (color, message, outcome) = match &last_action.status {
                                         LastActionStatus::Success(message) => (Color32::LIGHT_GREEN, message, "Success"),
                                         LastActionStatus::Failure(message) => (Color32::LIGHT_RED, message, "Error"),
+                                        LastActionStatus::Info(message) => (Color32::LIGHT_BLUE, message, "Info"),
+                                        LastActionStatus::Warning(message) => (Color32::from_rgb(223, 186, 97), message, "Warning"),
                                     };
                                     ui.label(
-                                        egui::RichText::new("STATUS")
+                                        egui::RichText::new(outcome.to_ascii_uppercase())
                                             .color(Color32::BLACK)
                                             .background_color(color),
                                     );

@@ -142,6 +142,7 @@ pub(super) fn appdata_location_settings(
                         && ui.add(crate::gui::mint_text_button("Copy path")).clicked()
                     {
                         ui.ctx().copy_text(current_path.clone());
+                        crate::gui::LastAction::queue_success(ui.ctx(), "Application data path copied to clipboard".into());
                     }
                 });
                 ui.separator();
@@ -189,6 +190,7 @@ pub(super) fn appdata_location_settings(
                             && ui.add(crate::gui::mint_text_button("Copy path")).clicked()
                         {
                             ui.ctx().copy_text(destination.clone());
+                            crate::gui::LastAction::queue_success(ui.ctx(), "Application data path copied to clipboard".into());
                         }
                     });
                     let mut delete_old = location.delete_old_empty_folders();
@@ -254,6 +256,7 @@ pub(super) fn appdata_location_settings(
                             match appdata_location::schedule(dirs, Destination::Custom(folder)) {
                                 Ok(()) => {
                                     error = None;
+                                    crate::gui::LastAction::queue(ui.ctx(), crate::gui::LastActionStatus::Info("Application data move scheduled — restart required".into()));
                                     move_scheduled = true;
                                     pending_move = true;
                                     ui.ctx().request_repaint();
@@ -293,7 +296,22 @@ pub(super) fn appdata_location_settings(
                 &mut change_popup_open,
                 &mut reset_popup_open,
                 &mut error,
-                appdata_location::cancel,
+                || {
+                    let result = appdata_location::cancel();
+                    match &result {
+                        Ok(()) => crate::gui::LastAction::queue(
+                            ui.ctx(),
+                            crate::gui::LastActionStatus::Info(
+                                "Application data move cancelled".into(),
+                            ),
+                        ),
+                        Err(error) => crate::gui::LastAction::queue_failure(
+                            ui.ctx(),
+                            format!("Could not cancel application data move: {error}"),
+                        ),
+                    }
+                    result
+                },
             );
             ui.ctx().request_repaint();
         }
@@ -330,6 +348,7 @@ pub(super) fn appdata_location_settings(
                     match appdata_location::schedule(dirs, Destination::Default) {
                         Ok(()) => {
                             error = None;
+                            crate::gui::LastAction::queue(ui.ctx(), crate::gui::LastActionStatus::Info("Default application data location scheduled — restart required".into()));
                             close_reset_popup = true;
                         }
                         Err(err) => error = Some(err.to_string()),

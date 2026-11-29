@@ -1,4 +1,4 @@
-﻿mod mod_list;
+mod mod_list;
 use mod_list::edit_history;
 use mod_list::find_string;
 use mod_list::group_drop_target;
@@ -307,6 +307,38 @@ impl LastAction {
             status: LastActionStatus::Failure(msg),
         }
     }
+    fn info(msg: String) -> Self {
+        Self::from_status(LastActionStatus::Info(msg))
+    }
+    fn warning(msg: String) -> Self {
+        Self::from_status(LastActionStatus::Warning(msg))
+    }
+    fn from_status(status: LastActionStatus) -> Self {
+        Self {
+            details: None,
+            unavailable_locations: Vec::new(),
+            timestamp: Instant::now(),
+            status,
+        }
+    }
+    fn queue(ctx: &egui::Context, status: LastActionStatus) {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("mintfixed_pending_status"), status));
+        ctx.request_repaint();
+    }
+    fn queue_success(ctx: &egui::Context, msg: String) {
+        Self::queue(ctx, LastActionStatus::Success(msg));
+    }
+    fn queue_failure(ctx: &egui::Context, msg: String) {
+        Self::queue(ctx, LastActionStatus::Failure(msg));
+    }
+    fn take_queued(ctx: &egui::Context) -> Option<Self> {
+        let id = egui::Id::new("mintfixed_pending_status");
+        ctx.data_mut(|data| {
+            let status = data.get_temp::<LastActionStatus>(id);
+            data.remove::<LastActionStatus>(id);
+            status.map(Self::from_status)
+        })
+    }
     fn timeago(&self) -> String {
         let duration = Instant::now().duration_since(self.timestamp);
         let seconds = duration.as_secs();
@@ -320,9 +352,40 @@ impl LastAction {
     }
 }
 
+#[derive(Clone)]
 enum LastActionStatus {
     Success(String),
     Failure(String),
+    Info(String),
+    Warning(String),
+}
+
+#[cfg(test)]
+mod status_feedback_tests {
+    use super::*;
+
+    #[test]
+    fn queued_status_is_consumed_once() {
+        let ctx = egui::Context::default();
+        LastAction::queue_success(&ctx, "Copied".into());
+        assert!(
+            matches!(LastAction::take_queued(&ctx).map(|action| action.status),
+            Some(LastActionStatus::Success(message)) if message == "Copied")
+        );
+        assert!(LastAction::take_queued(&ctx).is_none());
+    }
+
+    #[test]
+    fn cancellation_and_partial_success_are_not_errors() {
+        assert!(matches!(
+            LastAction::info("Cancelled".into()).status,
+            LastActionStatus::Info(_)
+        ));
+        assert!(matches!(
+            LastAction::warning("Skipped duplicates".into()).status,
+            LastActionStatus::Warning(_)
+        ));
+    }
 }
 
 // Identify a group member by its stable entry ID, not its current row position.

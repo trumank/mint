@@ -77,7 +77,9 @@ impl App {
                             .details
                             .take()
                             .unwrap_or_else(|| match &action.status {
-                                LastActionStatus::Success(message) => message.clone(),
+                                LastActionStatus::Success(message)
+                                | LastActionStatus::Info(message)
+                                | LastActionStatus::Warning(message) => message.clone(),
                                 LastActionStatus::Failure(reason) => {
                                     format!("Installation failed: {reason}")
                                 }
@@ -86,7 +88,9 @@ impl App {
                     action.unavailable_locations =
                         std::mem::take(&mut self.install_state.cache_install_locations);
                     match &mut action.status {
-                        LastActionStatus::Success(message) => {
+                        LastActionStatus::Success(message)
+                        | LastActionStatus::Info(message)
+                        | LastActionStatus::Warning(message) => {
                             *message = format!("{notice}; {message}");
                         }
                         LastActionStatus::Failure(reason) => {

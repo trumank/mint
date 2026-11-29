@@ -167,7 +167,9 @@ impl UpdateCache {
             {
                 let summary = match &action.status {
                     crate::gui::LastActionStatus::Success(message)
-                    | crate::gui::LastActionStatus::Failure(message) => message,
+                    | crate::gui::LastActionStatus::Failure(message)
+                    | crate::gui::LastActionStatus::Info(message)
+                    | crate::gui::LastActionStatus::Warning(message) => message,
                 };
                 action.details = Some(format!(
                     "{summary}\n\n{}",

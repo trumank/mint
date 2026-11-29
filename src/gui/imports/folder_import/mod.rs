@@ -213,7 +213,7 @@ pub(in crate::gui) fn open_preview(app: &mut App, ctx: &egui::Context, folder: P
     match start(app, ctx, folder) {
         Ok(()) => {
             app.status_state.last_action =
-                Some(LastAction::success("Scanning local mods folder...".into()))
+                Some(LastAction::info("Scanning local mods folder...".into()))
         }
         Err(e) => app.status_state.last_action = Some(LastAction::failure(e)),
     }
@@ -227,6 +227,10 @@ pub(in crate::gui) fn tick(app: &mut App, _ctx: &egui::Context) {
             Ok(Ok(paths)) => {
                 // Discard stale results if the configured folder changed mid-scan.
                 if app.state.config.local_mod_folder.as_ref() == Some(&job.folder) {
+                    app.status_state.last_action = Some(LastAction::success(format!(
+                        "Found {} new local mod file(s)",
+                        paths.len()
+                    )));
                     app.folder_import.preview = Some(Preview {
                         mods: paths
                             .into_iter()
@@ -331,6 +335,9 @@ pub(in crate::gui) fn show_preview(app: &mut App, ctx: &egui::Context) {
             match res {
                 Ok(()) => {
                     preview.mods.remove(index);
+                    app.status_state.last_action = Some(LastAction::success(
+                        "Local mod excluded from imports".into(),
+                    ));
                 }
                 Err(e) => app.status_state.last_action = Some(LastAction::failure(e)),
             }
@@ -439,6 +446,9 @@ fn show_inline_exclusions(app: &mut App, ui: &mut egui::Ui) -> bool {
                         app.status_state.last_action = Some(LastAction::failure(error));
                     } else {
                         changed = true;
+                        app.status_state.last_action = Some(LastAction::success(
+                            "Local mod excluded from imports".into(),
+                        ));
                     }
                 }
             }
@@ -456,6 +466,8 @@ fn show_inline_exclusions(app: &mut App, ui: &mut egui::Ui) -> bool {
             app.status_state.last_action = Some(LastAction::failure(error));
         } else {
             changed = true;
+            app.status_state.last_action =
+                Some(LastAction::success("Local mod restored to imports".into()));
         }
     }
     changed

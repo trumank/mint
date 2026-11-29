@@ -19,6 +19,10 @@ impl App {
                             .provider_parameters
                             .insert(window.factory.id.to_string(), window.parameters);
                         self.state.config.save().unwrap();
+                        self.status_state.last_action = Some(LastAction::success(format!(
+                            "{} access credentials verified and saved",
+                            window.factory.id
+                        )));
                         return;
                     }
                     Err(e) => {
@@ -316,12 +320,10 @@ impl App {
                                 .add(toggle_switch(&mut config.show_startup_console))
                                 .on_hover_text("Show a separate console window with live diagnostic output when Mintfixed starts. Applies after restarting Mintfixed. Logs are saved even when this is disabled.")
                                 .changed()
-                            {
-                                if let Err(error) = config.save() {
+                                && let Err(error) = config.save() {
                                     config.show_startup_console = !config.show_startup_console;
                                     self.status_state.last_action = Some(LastAction::failure(format!("Could not save startup console setting: {error}")));
                                 }
-                            }
                             ui.end_row();
                         }
 
@@ -358,9 +360,16 @@ impl App {
                                     .map_err(|error| error.to_string())
                                     .and_then(|installation| crate::bitfix::disable(&installation)
                                         .map_err(|error| error.to_string()));
-                                if let Err(error) = result {
-                                    self.status_state.last_action = Some(LastAction::failure(format!("Bitfix setting is off, but disabling the installed DLL failed: {error}. Close DRG and retry Install or Uninstall.")));
-                                }
+                                self.status_state.last_action = Some(match result {
+                                    Ok(()) => LastAction::success("Bitfix disabled".into()),
+                                    Err(error) => LastAction::failure(format!("Bitfix setting is off, but disabling the installed DLL failed: {error}. Close DRG and retry Install or Uninstall.")),
+                                });
+                            } else {
+                                self.status_state.last_action = Some(LastAction::success(if config.bitfix_enabled {
+                                    "Bitfix enabled — applies on next installation".into()
+                                } else {
+                                    "Bitfix disabled".into()
+                                }));
                             }
                         }
                         ui.end_row();
@@ -436,6 +445,8 @@ impl App {
                         self.state.config.local_mod_folder = folder_result.ok().flatten();
                         rescan_folder = true;
                         self.state.config.save().unwrap();
+                        self.status_state.last_action =
+                            Some(LastAction::success("DRG and local mod paths saved".into()));
                     }
                 }
             }
@@ -451,6 +462,8 @@ impl App {
                     Ok(changed) => {
                         if changed {
                             folder_import::reset_schedule(self);
+                            self.status_state.last_action =
+                                Some(LastAction::success("Local mods folder updated".into()));
                         }
                     }
                     Err(error) => {
@@ -593,6 +606,7 @@ fn path_menu_entry(ui: &mut egui::Ui, label: &str, path: &std::path::Path, direc
         && let Err(error) = opener::open(path)
     {
         tracing::warn!("Could not open {}: {error}", path.display());
+        LastAction::queue_failure(ui.ctx(), format!("Could not open {label}: {error}"));
     }
 
     if ui
@@ -601,6 +615,7 @@ fn path_menu_entry(ui: &mut egui::Ui, label: &str, path: &std::path::Path, direc
         .clicked()
     {
         ui.ctx().copy_text(path_text);
+        LastAction::queue_success(ui.ctx(), format!("Copied {label} path to clipboard"));
     }
     ui.end_row();
 }

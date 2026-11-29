@@ -473,6 +473,14 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) -> bool {
             Consolidation::Preview(plan) if confirm => begin_copy(app, ctx, plan),
             other => other,
         });
+    } else if let Consolidation::Result { message, success } = state {
+        let mut action = if success {
+            LastAction::success("Local mod relocation completed".into())
+        } else {
+            LastAction::failure("Local mod relocation did not complete".into())
+        };
+        action.details = Some(message);
+        app.status_state.last_action = Some(action);
     }
     // Workers notify on progress and completion; only animate active work.
     if matches!(

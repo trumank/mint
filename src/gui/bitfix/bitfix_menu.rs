@@ -189,10 +189,16 @@ impl App {
             } else {
                 match crate::bitfix::import_existing(&mut self.state) {
                     Ok(result) if !result.conflicts.is_empty() => {
-                        self.status_state.last_action = Some(LastAction::failure(format!(
+                        self.status_state.last_action = Some(LastAction::warning(format!(
                             "Imported {} Bitfix script(s). Conflicting script names: {}",
                             result.added,
                             result.conflicts.join(", "),
+                        )));
+                    }
+                    Ok(result) if result.added > 0 => {
+                        self.status_state.last_action = Some(LastAction::success(format!(
+                            "Discovered and imported {} Bitfix script(s)",
+                            result.added
                         )));
                     }
                     Ok(_) => (),
@@ -207,6 +213,7 @@ impl App {
         let mut add = false;
         let mut install = false;
         let mut changed = false;
+        let mut removed_scripts = Vec::new();
         let before = self.state.mod_data.deref().deref().clone();
         let window_response = egui::Window::new("Manage Bitfix scripts")
             .open(&mut open)
@@ -268,7 +275,8 @@ impl App {
                     });
                 }
                 for index in removed.into_iter().rev() {
-                    self.state.mod_data.bitfix_scripts.remove(index);
+                    let script = self.state.mod_data.bitfix_scripts.remove(index);
+                    removed_scripts.push(script_display_name(&script.spec.url).to_string());
                     changed = true;
                 }
                 if self.state.mod_data.bitfix_scripts.is_empty() {
@@ -281,11 +289,22 @@ impl App {
         if !open {
             self.bitfix_menu.discovery_done = false;
         }
-        if changed && let Err(error) = self.state.mod_data.save() {
-            *self.state.mod_data.deref_mut().deref_mut() = before;
-            self.status_state.last_action = Some(LastAction::failure(format!(
-                "Unable to save Bitfix script changes: {error}"
-            )));
+        if changed {
+            match self.state.mod_data.save() {
+                Ok(()) if !removed_scripts.is_empty() => {
+                    self.status_state.last_action = Some(LastAction::success(format!(
+                        "Removed Bitfix script(s): {} — applies on next installation",
+                        removed_scripts.join(", ")
+                    )));
+                }
+                Ok(()) => {}
+                Err(error) => {
+                    *self.state.mod_data.deref_mut().deref_mut() = before;
+                    self.status_state.last_action = Some(LastAction::failure(format!(
+                        "Unable to save Bitfix script changes: {error}"
+                    )));
+                }
+            }
         }
         if add {
             let specs: Vec<_> = self

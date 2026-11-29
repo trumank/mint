@@ -289,6 +289,10 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                 }
                 if ui.button("Copy path").clicked() {
                     ui.ctx().copy_text(crash.path.display().to_string());
+                    crate::gui::LastAction::queue_success(
+                        ui.ctx(),
+                        "Crash report path copied to clipboard".into(),
+                    );
                 }
                 if ui.button("Dismiss").clicked() {
                     dismissed = true;

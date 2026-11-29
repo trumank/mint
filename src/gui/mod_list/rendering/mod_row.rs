@@ -176,6 +176,11 @@
                             .clicked()
                         {
                             ui.ctx().copy_text(mc.spec.url.to_string());
+                            crate::gui::LastAction::queue_success(ui.ctx(), if Drag::is_local_mod_path(&mc.spec.url) {
+                                "File path copied to clipboard".into()
+                            } else {
+                                "Mod URL copied to clipboard".into()
+                            });
                         }
 
                         if enabled && parent_enabled {
@@ -288,6 +293,11 @@
                             .clicked()
                         {
                             ui.ctx().copy_text(mc.spec.url.to_string());
+                            crate::gui::LastAction::queue_success(ui.ctx(), if Drag::is_local_mod_path(&mc.spec.url) {
+                                "File path copied to clipboard".into()
+                            } else {
+                                "Mod URL copied to clipboard".into()
+                            });
                         }
 
                         let search = searchable_text(&mc.spec.url, &self.search.search_string, {

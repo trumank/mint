@@ -347,6 +347,7 @@ impl App {
             }
         });
 
+        let mut removal_feedback = None;
         if let Some((target, index)) = ctx.btn_remove {
             if let Some(name) = target {
                 // The duplicate-entry warning uses this path too: always confirm.
@@ -363,7 +364,22 @@ impl App {
                     });
                 }
             } else {
-                profiles.get_mut(profile).unwrap().mods.remove(index);
+                let removed = profiles.get_mut(profile).unwrap().mods.remove(index);
+                let message = match &removed {
+                    ModOrGroup::Individual(mc) => {
+                        let name = self
+                            .state
+                            .store
+                            .get_mod_info(&mc.spec)
+                            .map(|info| info.name)
+                            .unwrap_or_else(|| mc.spec.url.clone());
+                        format!("Removed mod \"{name}\" from profile \"{profile}\"")
+                    }
+                    ModOrGroup::Group { group_name, .. } => {
+                        format!("Detached group \"{group_name}\" from profile \"{profile}\"")
+                    }
+                };
+                removal_feedback = Some((index, removed, message));
                 ctx.needs_save = true;
             }
         }
@@ -388,11 +404,18 @@ impl App {
             };
             match result {
                 Ok((moved, skipped)) => {
-                    if skipped > 0 {
-                        self.status_state.last_action = Some(LastAction::success(format!(
+                    let feedback = if skipped > 0 {
+                        Some(LastAction::warning(format!(
                             "Moved {moved} mods; skipped {skipped} duplicate(s)"
-                        )));
-                    }
+                        )))
+                    } else if batch_size > 1 && moved > 0 {
+                        Some(LastAction::success(match &destination_group {
+                            Some(name) => format!("Moved {moved} mods to \"{name}\""),
+                            None => format!("Moved {moved} mods to the profile list"),
+                        }))
+                    } else {
+                        None
+                    };
                     if let Some(name) = destination_group {
                         self.groups_to_open.insert((profile.to_owned(), name));
                         ui.ctx().request_repaint();
@@ -400,6 +423,9 @@ impl App {
                     match self.state.mod_data.save() {
                         Ok(()) => {
                             ctx.needs_save = false;
+                            if let Some(action) = feedback {
+                                self.status_state.last_action = Some(action);
+                            }
                             ui.ctx().request_repaint();
                         }
                         Err(error) => {
@@ -431,7 +457,24 @@ impl App {
         }
 
         if ctx.needs_save {
-            self.state.mod_data.save().unwrap();
+            match self.state.mod_data.save() {
+                Ok(()) => {
+                    if let Some((_, _, message)) = removal_feedback {
+                        self.status_state.last_action = Some(LastAction::success(message));
+                    }
+                }
+                Err(error) => {
+                    if let Some((index, removed, _)) = removal_feedback
+                        && let Some(profile_data) = self.state.mod_data.profiles.get_mut(profile)
+                    {
+                        let index = index.min(profile_data.mods.len());
+                        profile_data.mods.insert(index, removed);
+                    }
+                    self.status_state.last_action = Some(LastAction::failure(format!(
+                        "Could not save mod-list changes: {error}"
+                    )));
+                }
+            }
             ui.ctx().request_repaint();
         }
         ctx.file_group

@@ -62,9 +62,15 @@ pub(in crate::gui) fn ui_inline(
                         editor = ImportEditor::default();
                         ui.memory_mut(|mem| mem.close_popup());
                     }
-                    Err(error) => editor.error = Some(error),
+                    Err(error) => {
+                        crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
+                        editor.error = Some(error);
+                    }
                 },
-                Err(error) => editor.error = Some(error),
+                Err(error) => {
+                    crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
+                    editor.error = Some(error);
+                }
             }
         } else {
             ui.ctx()
@@ -120,6 +126,7 @@ pub(in crate::gui) fn ui_inline(
                 editor.name.clear();
                 editor.package_path = None;
                 editor.source_path = None;
+                crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
                 editor.error = Some(error);
             }
         }
@@ -187,7 +194,10 @@ pub(in crate::gui) fn ui_inline(
                     editor.package_path.is_some(),
                     configured_folder,
                 ) {
-                    Err(error) => editor.error = Some(error),
+                    Err(error) => {
+                        crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
+                        editor.error = Some(error);
+                    }
                     Ok(()) => {
                         if let Some(path) = editor.package_path.clone() {
                             let state = Arc::new(Mutex::new(None));
@@ -228,7 +238,10 @@ pub(in crate::gui) fn ui_inline(
                                     editor = ImportEditor::default();
                                     ui.memory_mut(|mem| mem.close_popup());
                                 }
-                                Err(error) => editor.error = Some(error),
+                                Err(error) => {
+                                    crate::gui::LastAction::queue_failure(ui.ctx(), error.clone());
+                                    editor.error = Some(error);
+                                }
                             }
                         }
                     }
