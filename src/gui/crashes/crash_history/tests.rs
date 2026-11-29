@@ -36,6 +36,55 @@ fn crash_history_excludes_self_tests_and_sorts_newest_first() {
 }
 
 #[test]
+fn diagnostics_latest_reports_are_separate_and_read_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let crash = "bpcrash_20261107_090509_1_03_t1.txt";
+    let old_crash = "bpcrash_20261107_090400_1_03_t1.txt";
+    let self_test = "bpcrash_20261107_120000_2_01_t2.txt";
+    write_report(dir, crash, "UE fatal crash");
+    write_report(dir, old_crash, "first-chance exception #1");
+    for (name, reason) in [
+        (self_test, "load-time self test (armed)"),
+        ("bpcrash_20261107_110000_2_01_t2.txt", "load-time self-test"),
+        ("bpcrash_20261107_100000_2_01_t2.txt", "load-time self test"),
+        ("bpcrash_20261107_130000_2_01_t2.txt", "diagnostic snapshot"),
+    ] {
+        write_report(dir, name, reason);
+        age_report(&dir.join(name));
+    }
+    fs::write(dir.join("bpcrash_status.txt"), "loaded").unwrap();
+    fs::write(
+        dir.join("bpcrash_20261107_140000_2_01_t2.txt"),
+        "=== BPCrashHandler report ===\n",
+    )
+    .unwrap();
+    // A recently appended older report must not become the latest crash.
+    age_report(&dir.join(crash));
+    let count = fs::read_dir(dir).unwrap().count();
+    let latest = latest_reports(dir).unwrap();
+    assert_eq!(latest.crash, Some(dir.join(crash)));
+    assert_eq!(latest.self_test, Some(dir.join(self_test)));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), count);
+
+    fs::remove_file(dir.join(crash)).unwrap();
+    assert_eq!(
+        latest_reports(dir).unwrap().crash,
+        Some(dir.join(old_crash))
+    );
+    fs::remove_file(dir.join(old_crash)).unwrap();
+    assert!(latest_reports(dir).unwrap().crash.is_none());
+}
+
+#[test]
+fn diagnostics_latest_reports_handles_missing_directory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let latest = latest_reports(&tmp.path().join("missing")).unwrap();
+    assert!(latest.crash.is_none());
+    assert!(latest.self_test.is_none());
+}
+
+#[test]
 fn refresh_reuses_classifications_and_handles_changed_and_deleted_files() {
     let tmp = tempfile::tempdir().unwrap();
     let old = "bpcrash_20261107_090400_1_01_t1.txt";

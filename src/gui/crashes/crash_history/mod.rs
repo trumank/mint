@@ -288,6 +288,54 @@ fn report_dir(state: &State) -> Result<PathBuf, String> {
     Ok(installation.binaries_directory().join("mintfixed-bpcrash"))
 }
 
+#[derive(Clone, Default)]
+pub(in crate::gui) struct LatestReports {
+    pub(in crate::gui) crash: Option<PathBuf>,
+    pub(in crate::gui) self_test: Option<PathBuf>,
+}
+
+// Read-only lookup: diagnostics must not trigger crash-history retention cleanup.
+pub(in crate::gui) fn latest_reports(dir: &Path) -> std::io::Result<LatestReports> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LatestReports::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name.starts_with("bpcrash_")
+            && name.ends_with(".txt")
+            && report_timestamp(name).is_some()
+            && entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            candidates.push(path);
+        }
+    }
+    // Same ordering as crash history; triage can change modification times.
+    candidates.sort_unstable_by(|a, b| b.file_name().cmp(&a.file_name()));
+    let mut latest = LatestReports::default();
+    for path in candidates {
+        match classify_report(&path) {
+            Some(ReportKind::Crash) if latest.crash.is_none() => latest.crash = Some(path),
+            Some(ReportKind::SelfTest) if latest.self_test.is_none() => {
+                latest.self_test = Some(path);
+            }
+            _ => {}
+        }
+        if latest.crash.is_some() && latest.self_test.is_some() {
+            break;
+        }
+    }
+    Ok(latest)
+}
+
 fn scan_reports(dir: &Path, previous: &ReportCache) -> Result<ScanResult, String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,

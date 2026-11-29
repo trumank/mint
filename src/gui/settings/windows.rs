@@ -554,6 +554,25 @@ fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
                     &reporter.join("bpcrash_status.txt"),
                     false,
                 );
+                let latest = diagnostics_latest_reports(ui.ctx(), &reporter);
+                let unavailable = match &latest {
+                    None => "Looking for reports…",
+                    Some(Err(error)) => error.as_str(),
+                    Some(Ok(_)) => "No matching report found",
+                };
+                let reports = latest.as_ref().and_then(|result| result.as_ref().ok());
+                report_menu_entry(
+                    ui,
+                    "bpcrash_*.txt (crash log)",
+                    reports.and_then(|reports| reports.crash.as_deref()),
+                    unavailable,
+                );
+                report_menu_entry(
+                    ui,
+                    "bpcrash_*.txt (self-test)",
+                    reports.and_then(|reports| reports.self_test.as_deref()),
+                    unavailable,
+                );
                 path_menu_entry(
                     ui,
                     "crash_context.json",
@@ -587,6 +606,80 @@ fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
                 ui.end_row();
             }
         });
+}
+
+type LatestDiagnosticsResult = Result<crash_history::LatestReports, String>;
+
+#[derive(Clone)]
+struct DiagnosticsReportLookup {
+    directory: PathBuf,
+    started: Instant,
+    result: std::sync::Arc<std::sync::OnceLock<LatestDiagnosticsResult>>,
+    previous: Option<LatestDiagnosticsResult>,
+}
+
+// Both diagnostics entry points share this cache. Never scan report headers on
+// the GUI thread or start another worker while the current lookup is pending.
+fn diagnostics_latest_reports(
+    ctx: &egui::Context,
+    directory: &std::path::Path,
+) -> Option<LatestDiagnosticsResult> {
+    const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+    let id = egui::Id::new("mintfixed_diagnostics_latest_reports");
+    let cached = ctx
+        .data(|data| data.get_temp::<DiagnosticsReportLookup>(id))
+        .filter(|lookup| lookup.directory.as_path() == directory);
+    let refresh = cached.as_ref().is_none_or(|lookup| {
+        lookup.result.get().is_some() && lookup.started.elapsed() >= REFRESH_INTERVAL
+    });
+    let lookup = if refresh {
+        let previous = cached.and_then(|lookup| lookup.result.get().cloned());
+        let lookup = DiagnosticsReportLookup {
+            directory: directory.to_owned(),
+            started: Instant::now(),
+            result: Default::default(),
+            previous,
+        };
+        ctx.data_mut(|data| data.insert_temp(id, lookup.clone()));
+        let worker_result = lookup.result.clone();
+        let worker_directory = lookup.directory.clone();
+        let repaint = ctx.clone();
+        if let Err(error) = std::thread::Builder::new()
+            .name("mintfixed-diagnostics-reports".to_owned())
+            .spawn(move || {
+                let result = crash_history::latest_reports(&worker_directory)
+                    .map_err(|error| format!("Could not read crash reports: {error}"));
+                let _ = worker_result.set(result);
+                repaint.request_repaint();
+            })
+        {
+            let _ = lookup
+                .result
+                .set(Err(format!("Could not start report lookup: {error}")));
+        }
+        lookup
+    } else {
+        cached.expect("refresh is required when no lookup is cached")
+    };
+    ctx.request_repaint_after(REFRESH_INTERVAL);
+    lookup.result.get().cloned().or(lookup.previous)
+}
+
+fn report_menu_entry(
+    ui: &mut egui::Ui,
+    label: &str,
+    path: Option<&std::path::Path>,
+    unavailable: &str,
+) {
+    if let Some(path) = path {
+        path_menu_entry(ui, label, path, false);
+    } else {
+        ui.add_enabled(false, egui::Button::new(label))
+            .on_disabled_hover_text(unavailable);
+        ui.add_enabled(false, crate::gui::mint_text_button("Copy path"))
+            .on_disabled_hover_text(unavailable);
+        ui.end_row();
+    }
 }
 
 // Open only existing log files. Paths can be copied even for absent files.
