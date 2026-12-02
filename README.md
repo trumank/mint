@@ -1,67 +1,99 @@
-# mintfixed
+# Mintfixed
 
 **An actively maintained, feature-rich fork of [MINT](https://github.com/trumank/mint) for Deep Rock Galactic.**
 
-Mintfixed is an external mod manager that allows you to download, organize, and install mods independently of Deep Rock Galactic's built-in mod integration.
+Mintfixed is an external mod manager that lets you download, organize, and install mods independently of Deep Rock Galactic's built-in mod integration. It extends MINT with advanced mod and profile management, performance improvements, compatibility fixes, and integrated crash diagnostics.
 
-Originally forked from MINT after its development stopped, Mintfixed introduces new features, performance optimizations, compatibility fixes, and stability improvements.
+> This is the **2.0 beta development branch**. Beta builds may contain bugs or unexpected behavior. Feedback and reproducible bug reports are welcome.
 
-Supports both **Steam** and **Microsoft Store** versions of Deep Rock Galactic.
+## Download & installation
 
-## Download & Installation
+- **[Download Mintfixed 2.0 Beta](https://github.com/Wasserkleber/mintfixed/releases/tag/mintfixed_2.0-beta.1)** — Windows and Linux x86_64.
+- **[Latest stable release](https://github.com/Wasserkleber/mintfixed/releases/latest)** — for users who prefer the stable version.
+- **[All releases](https://github.com/Wasserkleber/mintfixed/releases)** — including prereleases.
+- **[Installation & usage guide](https://mod.io/g/drg/r/mint-installation-usage-guide-mintfixed)**
 
-- **[Download the Latest Release](https://github.com/Wasserkleber/mintfixed/releases/latest)**
-- **[Mintfixed Installation & Usage Guide](https://mod.io/g/drg/r/mint-installation-usage-guide-mintfixed)**
+Mintfixed supports the **Steam** and **Microsoft Store / Xbox app** PC versions of Deep Rock Galactic on Windows. The beta also provides a native Linux x86_64 mod manager for Steam installations running DRG through Proton (Linux builds target glibc 2.35 or newer). Linux/Proton support is still experimental.
 
-## Major Features
+Extract the beta archive, launch Mintfixed, select your DRG installation, and configure your mod.io Personal Access Token if you use mod.io mods. Add your mods, select **Install mods**, and launch the game. Follow the guide for platform-specific setup.
 
-- **Mod Groups** — Organize mods into collapsible groups with drag-and-drop, group toggles, and import/export functionality.
-- **97% Lower Background CPU Usage** — Significantly reduced idle CPU usage through GUI performance optimizations.
-- **No `-disablemodding` Required** — Removes the need for the additional Steam launch parameter.
-- **Custom In-Game Mod Menu** — Adds a dedicated in-game interface for Mintfixed's mod integration.
-- **Integrated Crash Reporter** — Automatically generates detailed crash reports to help diagnose game crashes and mod compatibility issues. To run your own build instead, turn off **Settings → Bundled crash reporter** (config key `bundled_crash_reporter`) and click Install; a reporter installed elsewhere is never touched. For DRG native frames with names, Mintfixed fetches the game's PDB for the installed build in the background (keyed by the exe's PDB GUID and age, kept for two builds) into `mintfixed-bpcrash/symbols/`; a build with no published PDB is skipped.
-- **Bitfix Support** — Supports Bitfix DLL integration and Lua scripts for advanced game modifications beyond traditional `.pak` mods.
+## Features
 
-## Additional Improvements Over MINT
+### Mod and profile management
 
-### Mod Management
+- **Mod groups** — organize mods into collapsible, reusable groups with custom colors, individual and group-wide enable/disable controls, and drag-and-drop ordering.
+- **Profiles** — create, rename, duplicate, import, and export different mod setups without rebuilding your mod list.
+- **Portable ZIP bundles** — share groups or complete profiles together with their local PAK/ZIP files while preserving enabled states, priorities, and group configuration. Remote mod.io mods remain links.
+- **Multi-selection** — select multiple mods and move them together, with undo/redo support.
+- **Local mods** — bulk import PAK and ZIP archives, drag files directly into groups, open their file locations, and move local mods to a different folder with conflict detection and safe path migration.
+- **Search and sorting** — highlighted search matches, multiple sorting options, and manual ordering.
+- **Dependency management** — dependency warnings, configurable replacement recommendations (such as Unified UI instead of ModHub), and recognition of enabled compatible alternatives.
+- **Unavailable mods and offline support** — distinguish missing local files, unavailable mod.io mods, and cached downloads; retain usable cached mods and avoid failing an entire cache update because one mod is unavailable.
+- **Configurable storage** — choose locations for application data, local mods, exports, and lint reports. Application data relocation includes verification, recovery, and optional cleanup of the previous location.
 
-- Improved profile management, including renaming, duplication, import, and export.
-- Bulk importing of local `.pak` and `.zip` mods.
-- Improved searching, sorting, and drag-and-drop functionality.
-- Dedicated native DLL management.
-- Offline mod support.
+### Crash diagnostics and compatibility
 
-### Compatibility & Stability
+- **Integrated BP-Crash-Reporter** — automatically collects detailed crash diagnostics, including Blueprint execution context and native crash information where available.
+- **Suspected mod attribution** — uses crash context, Blueprint frames, and installed mod/package mappings to identify potentially involved mods. Suspected mods are displayed in crash notifications; attribution is a diagnostic hint, not proof of responsibility.
+- **Crash history** — browse previous reports, run reporter self-tests, and access the latest crash log and self-test directly from the diagnostics menu.
+- **Blueprint compatibility checks and mod linting** — inspect potential compatibility problems for individual mods, groups, or profiles and export lint reports.
+- **Elytras PAK fixes** — opt-in recommendations for compatible fixes for mods in the active profile; downloads and additions require user approval.
+- **Bitfix integration** — optional runtime DLL and Lua script support, automatic discovery of existing scripts, individual script toggles, and safe DLL disabling when mods are uninstalled. Bitfix is disabled by default.
+- **Proton crash attribution** — experimental opt-in integration with a Steam launch wrapper; additional setup may be required. See the [Proton integration notes](docs/proton-crash-attribution-local.md).
 
-- Updated mod.io integration and improved download reliability.
-- Blueprint compatibility checks to prevent certain crashes.
-- Improved mod packaging and Oodle compression support.
-- Configuration backups and improved migration handling.
-- Additional diagnostic logging and error reporting.
+The bundled crash reporter is pinned to BP-Crash-Reporter 1.4.0 at the current beta branch revision. To use your own reporter build, disable **Settings → Bundled crash reporter** (config key `bundled_crash_reporter`) and click **Install mods**. A reporter installed elsewhere is not touched. For native DRG frames, Mintfixed can fetch the game's published PDB for the installed build in the background, keyed by its PDB GUID and age. Symbols are stored in `mintfixed-bpcrash/symbols/` and retained for two builds; builds without a published PDB are skipped.
 
-### Quality of Life
+### Performance and reliability
 
-- Improved and modernized user interface.
-- More intuitive mod and group management.
-- Better error messages and notifications.
-- Improved group and profile import/export workflows.
-- Numerous bug fixes and performance improvements.
+- Significantly reduced idle CPU usage through GUI repaint and rendering optimizations.
+- Faster mod integration through parallel processing, buffered archive reads, and reuse of unchanged integration output.
+- Improved mod.io download reliability, retry handling, caching, and actionable errors when access tokens expire.
+- Improved PAK packaging, Oodle compression support, and preservation of mod Asset Registry metadata.
+- Better handling of large profiles, dependency lookups, and crash history.
+- Configuration backups, safer migrations, and improved error recovery.
 
-## Issues & Feedback
+### User experience
 
-Found a bug, experienced a crash, or have a feature suggestion?
+- **Custom in-game mod menu** — a dedicated interface for Mintfixed's mod integration.
+- **No `-disablemodding` required** — no additional Steam launch parameter is necessary for normal Mintfixed mod integration.
+- **Help & Support** — installation guide, community support, bug reports, feature requests, credits, and diagnostic shortcuts directly in the application.
+- **Logs & diagnostics** — quickly access logs, crash reports, hook logs, configuration/cache files, and lint reports using the operating system's default file associations.
+- Modernized UI with consistent controls, clearer tooltips, progress indicators, and status feedback.
+- Optional startup console on Windows, disabled by default.
 
-**[Report an Issue on GitHub](https://github.com/Wasserkleber/mintfixed/issues)**
+## Documentation
 
-Please include relevant logs, reproduction steps, and affected mods whenever possible.
+| Documentation | Description |
+| --- | --- |
+| [Installation & usage guide](https://mod.io/g/drg/r/mint-installation-usage-guide-mintfixed) | Getting started and using Mintfixed |
+| [Portable profile bundles](docs/portable_profile_bundles.md) | Sharing profiles with local mod archives |
+| [Group PAK bundles](docs/group_pak_bundles.md) | Exporting and importing groups with local mods |
+| [Build commands](docs/mintfixed_build_commands.md) | Building and packaging the beta branch |
+| [Bundled presets](docs/preinstall.md) | Preconfigured profiles for custom builds |
+| [Mod replacement rules](docs/mod_replacements.md) | Configurable replacement and dependency rules |
+| [Crash context schema](docs/crash_context_schema_v2.md) | Installed mod mappings and crash context format |
+| [Proton crash attribution](docs/proton-crash-attribution-local.md) | Experimental Linux/Proton integration |
+
+## Help, issues & feedback
+
+Need help, found a bug, experienced a crash, or have a feature suggestion?
+
+- **[PDRG Discord community](https://discord.gg/GMJGEpqwYE)** — get help with Mintfixed and modded DRG.
+- **[Report a bug](https://github.com/Wasserkleber/mintfixed/issues/new?title=%5BBug%5D%20)** or **[request a feature](https://github.com/Wasserkleber/mintfixed/issues/new?title=%5BFeature%5D%20)** on GitHub.
+- Alternatively, contact **Wasserkleber** or **math.h** directly on Discord.
+
+When reporting a problem, include your Mintfixed version, operating system, DRG platform, steps to reproduce the issue, and relevant logs or crash reports. These can be found under **Help → Logs & diagnostics**. Remove access tokens and other private information before sharing diagnostic files.
 
 ## Credits
 
 Mintfixed builds upon the work of several open-source projects:
 
-- **[trumank/MINT](https://github.com/trumank/mint)** — Original external mod manager and integration system for Deep Rock Galactic, developed by Truman and contributors.
+- **[trumank/MINT](https://github.com/trumank/mint)** — the original external mod manager and integration system for Deep Rock Galactic, developed by Truman and contributors.
 - **[trumank/bitfix](https://github.com/trumank/bitfix)** — Lua-scriptable runtime binary patcher developed by Truman.
 - **[Elytras/BP-Crash-Reporter](https://github.com/Elytras/BP-Crash-Reporter)** — Unreal Engine 4 crash reporting tool with detailed Blueprint diagnostics, developed by Elytras.
 
-Special thanks to the original developers and contributors of these projects. Mintfixed builds upon their work with continued maintenance, additional features, compatibility updates, and performance improvements.
+Special thanks to the original developers, contributors, testers, and modding community for making continued development possible.
+
+## License
+
+See [LICENSE](LICENSE).
