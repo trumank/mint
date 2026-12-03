@@ -61,6 +61,16 @@ fn same_file(left: &Path, right: &Path) -> bool {
 // This is source storage, not a download cache. It must survive uninstall and cache cleanup.
 // A content-addressed directory keeps the original filename and never overwrites another script.
 fn store_source(root: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    if name.contains(['\n', '\r', '\\', '/'])
+        || !Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lua"))
+    {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "invalid Bitfix script filename",
+        ));
+    }
     let directory = root.join(hex::encode(Sha256::digest(bytes)));
     fs::create_dir_all(&directory)?;
     let target = directory.join(name);
@@ -90,6 +100,142 @@ fn store_source(root: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
         }
         Err(error) => Err(error.error),
     }
+}
+
+fn local_script_path(spec: &ModSpecification) -> Option<&Path> {
+    let path = Path::new(&spec.url);
+    (!spec.url.contains("://")
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lua")))
+    .then_some(path)
+}
+
+/// Snapshot local imports before resolving them. Remote scripts retain their URL.
+pub(crate) fn import_local_spec(
+    storage: &Path,
+    spec: &ModSpecification,
+) -> io::Result<ModSpecification> {
+    let Some(path) = local_script_path(spec) else {
+        return Ok(spec.clone());
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "invalid Bitfix script filename"))?;
+    let source = store_source(storage, name, &fs::read(path)?)?;
+    Ok(ModSpecification::new(source.to_string_lossy().into_owned()))
+}
+
+// Recognize our content-addressed layout so appdata moves can rebind saved absolute paths.
+fn stored_hash(path: &Path) -> Option<&str> {
+    let hash_dir = path.parent()?;
+    if hash_dir.parent()?.file_name()?.to_str()? != "bitfix-scripts" {
+        return None;
+    }
+    let hash = hash_dir.file_name()?.to_str()?;
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
+}
+
+fn migrate_sources(
+    storage: &Path,
+    game_dir: Option<&Path>,
+    owned: &BTreeSet<String>,
+    scripts: &mut [ModConfig],
+) -> io::Result<bool> {
+    let mut changed = false;
+    // The old manifest stores names only. Never recover an ambiguous name or a remote URL.
+    let mut names = std::collections::BTreeMap::<String, usize>::new();
+    for script in scripts.iter() {
+        *names
+            .entry(script_name(&script.spec).to_ascii_lowercase())
+            .or_default() += 1;
+    }
+    for script in scripts.iter_mut() {
+        let Some(path) = local_script_path(&script.spec) else {
+            continue;
+        };
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let hash = stored_hash(path);
+        let read = |candidate: &Path| -> io::Result<Option<Vec<u8>>> {
+            match fs::read(candidate) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            }
+        };
+        let matches_hash = |bytes: &[u8]| {
+            hash.is_none_or(|expected| {
+                hex::encode(Sha256::digest(bytes)).eq_ignore_ascii_case(expected)
+            })
+        };
+        // Prefer the relocated source, even if an old appdata directory still exists.
+        let relocated = hash.map(|hash| storage.join(hash).join(name));
+        let mut bytes = match relocated.as_ref() {
+            Some(candidate) => read(candidate)?.filter(|bytes| matches_hash(bytes)),
+            None => None,
+        };
+        if bytes.is_none() {
+            bytes = read(path)?.filter(|bytes| matches_hash(bytes));
+        }
+        if bytes.is_none()
+            && names.get(&name.to_ascii_lowercase()) == Some(&1)
+            && owned.contains(name)
+            && let Some(game_dir) = game_dir
+        {
+            bytes = read(&game_dir.join(name))?.filter(|bytes| matches_hash(bytes));
+        }
+        let Some(bytes) = bytes else { continue };
+        let source = store_source(storage, name, &bytes)?;
+        let spec = ModSpecification::new(source.to_string_lossy().into_owned());
+        if script.spec != spec {
+            script.spec = spec;
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
+/// Migrate legacy local paths and repair moved sources before installation can remove game copies.
+pub(crate) fn persist_local_sources(state: &mut State) -> Result<(), String> {
+    if !state
+        .mod_data
+        .bitfix_scripts
+        .iter()
+        .any(|script| local_script_path(&script.spec).is_some())
+    {
+        return Ok(());
+    }
+    let storage = state.dirs.data_dir.join("bitfix-scripts");
+    let game_dir = state
+        .config
+        .drg_pak_path
+        .as_ref()
+        .and_then(|pak| mint_lib::DRGInstallation::from_pak_path(pak).ok())
+        .filter(|installation| {
+            matches!(
+                installation.installation_type,
+                mint_lib::DRGInstallationType::Steam
+            )
+        })
+        .map(|installation| installation.binaries_directory().join(PATCH_DIR));
+    let owned = match game_dir.as_ref() {
+        Some(dir) => read_manifest(&dir.join(MANIFEST)).map_err(|error| error.to_string())?,
+        None => BTreeSet::new(),
+    };
+    let mut scripts = state.mod_data.bitfix_scripts.clone();
+    if migrate_sources(&storage, game_dir.as_deref(), &owned, &mut scripts)
+        .map_err(|error| error.to_string())?
+    {
+        let before = std::mem::replace(&mut state.mod_data.bitfix_scripts, scripts);
+        if let Err(error) = state.mod_data.save() {
+            state.mod_data.bitfix_scripts = before;
+            return Err(error.to_string());
+        }
+    }
+    Ok(())
 }
 
 // Prepare the new list and ownership manifest, without changing anything in the game directory.
@@ -195,6 +341,7 @@ fn prepare(
 }
 
 pub(crate) fn import_existing(state: &mut State) -> Result<Discovery, String> {
+    persist_local_sources(state)?;
     let Some(pak) = state.config.drg_pak_path.as_ref() else {
         return Ok(Discovery::default());
     };
@@ -233,6 +380,72 @@ pub(crate) fn import_existing(state: &mut State) -> Result<Discovery, String> {
 mod tests {
     use super::*;
     use mint_lib::{DRGInstallation, DRGInstallationType};
+
+    fn entry(path: &Path) -> ModConfig {
+        ModConfig {
+            id: new_id(),
+            description: None,
+            member_id: None,
+            spec: ModSpecification::new(path.to_string_lossy().into_owned()),
+            required: false,
+            enabled: false,
+            priority: 17,
+        }
+    }
+
+    #[test]
+    fn local_import_survives_original_deletion_and_uninstall() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (installation, dir, storage) = fixture(tmp.path());
+        let original = tmp.path().join("fix.lua");
+        fs::write(&original, b"return {}").unwrap();
+        let spec = entry(&original).spec;
+        let stored = import_local_spec(&storage, &spec).unwrap();
+        assert_eq!(stored, import_local_spec(&storage, &spec).unwrap());
+        fs::remove_file(original).unwrap();
+        let source = Path::new(&stored.url);
+        crate::bitfix::sync(&installation, &[("fix.lua", source)]).unwrap();
+        crate::bitfix::disable(&installation).unwrap();
+        assert!(!dir.join("fix.lua").exists());
+        crate::bitfix::sync(&installation, &[("fix.lua", source)]).unwrap();
+        assert_eq!(fs::read(dir.join("fix.lua")).unwrap(), b"return {}");
+    }
+
+    #[test]
+    fn missing_legacy_source_recovers_only_unique_owned_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (_, dir, storage) = fixture(tmp.path());
+        fs::write(dir.join("fix.lua"), b"return {}").unwrap();
+        let mut scripts = vec![entry(&tmp.path().join("missing/fix.lua"))];
+        let id = scripts[0].id.clone();
+        assert!(!migrate_sources(&storage, Some(&dir), &BTreeSet::new(), &mut scripts).unwrap());
+        let owned = BTreeSet::from(["fix.lua".to_owned()]);
+        let mut ambiguous = scripts.clone();
+        ambiguous.push(entry(&tmp.path().join("other/fix.lua")));
+        assert!(!migrate_sources(&storage, Some(&dir), &owned, &mut ambiguous).unwrap());
+        assert!(migrate_sources(&storage, Some(&dir), &owned, &mut scripts).unwrap());
+        assert_eq!(scripts[0].id, id);
+        assert!(!scripts[0].enabled);
+        assert_eq!(scripts[0].priority, 17);
+        assert_eq!(fs::read(&scripts[0].spec.url).unwrap(), b"return {}");
+        assert!(!migrate_sources(&storage, Some(&dir), &owned, &mut scripts).unwrap());
+    }
+
+    #[test]
+    fn appdata_move_rebinds_hash_verified_source_and_preserves_remote_url() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("old/bitfix-scripts");
+        let new = tmp.path().join("new/bitfix-scripts");
+        let source = store_source(&old, "fix.lua", b"return {}").unwrap();
+        let moved = store_source(&new, "fix.lua", b"return {}").unwrap();
+        let mut scripts = vec![entry(&source), entry(Path::new("remote.lua"))];
+        let remote = ModSpecification::new("https://example.com/remote.lua".into());
+        scripts[1].spec = remote.clone();
+        assert_eq!(import_local_spec(&new, &remote).unwrap(), remote);
+        assert!(migrate_sources(&new, None, &BTreeSet::new(), &mut scripts).unwrap());
+        assert_eq!(Path::new(&scripts[0].spec.url), moved);
+        assert_eq!(scripts[1].spec, remote);
+    }
 
     fn fixture(root: &Path) -> (DRGInstallation, PathBuf, PathBuf) {
         let installation = DRGInstallation {

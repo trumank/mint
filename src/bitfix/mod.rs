@@ -17,7 +17,7 @@ mod discovery;
 mod proxy;
 mod sync;
 
-pub(crate) use discovery::import_existing;
+pub(crate) use discovery::{import_existing, import_local_spec, persist_local_sources};
 pub use proxy::conflicting_proxy;
 pub use sync::{disable, sync};
 
@@ -46,6 +46,25 @@ pub(crate) fn is_patch_spec(spec: &ModSpecification) -> bool {
 mod tests {
     use fs_err as fs;
     use mint_lib::{DRGInstallation, DRGInstallationType};
+
+    #[test]
+    fn missing_source_and_duplicate_name_leave_previous_patches_intact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let installation = DRGInstallation {
+            root: tmp.path().join("FSD"),
+            installation_type: DRGInstallationType::Steam,
+        };
+        let source = tmp.path().join("fix.lua");
+        fs::write(&source, "return {}").unwrap();
+        sync(&installation, &[("fix.lua", &source)]).unwrap();
+        let dir = installation.binaries_directory().join(PATCH_DIR);
+        let missing = tmp.path().join("missing.lua");
+        assert!(sync(&installation, &[("missing.lua", &missing)]).is_err());
+        assert!(sync(&installation, &[("fix.lua", &source), ("FIX.LUA", &source)]).is_err());
+        assert_eq!(fs::read(dir.join("fix.lua")).unwrap(), b"return {}");
+        assert_eq!(fs::read_to_string(dir.join(MANIFEST)).unwrap(), "fix.lua");
+    }
+
     #[test]
     fn conflicting_proxy_does_not_delete_previous_patches() {
         let tmp = tempfile::tempdir().unwrap();

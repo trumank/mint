@@ -94,7 +94,7 @@ pub enum ProviderError {
     ModCtxtIoError { source: std::io::Error, mod_id: u32 },
     #[snafu(transparent)]
     BlobCacheError { source: BlobCacheError },
-    #[snafu(display("could not find mod provider for {url}"))]
+    #[snafu(display("{}", provider_not_found_message(url)))]
     ProviderNotFound { url: String },
     NoProvider {
         url: String,
@@ -130,6 +130,21 @@ pub enum ProviderError {
     AmbiguousModNameId { name_id: String },
     #[snafu(display("no mods returned for name \"{name_id}\""))]
     NoModsForNameId { name_id: String },
+}
+
+// Bitfix uses the same provider registry as ordinary mods, but its errors
+// must identify the script and explain how to recover a missing local source.
+fn provider_not_found_message(url: &str) -> String {
+    let spec = ModSpecification::new(url.to_owned());
+    if crate::bitfix::is_patch_spec(&spec) {
+        if !url.contains("://") {
+            return format!(
+                "Bitfix Lua script is missing or inaccessible: {url}. Re-import the script through the Bitfix menu."
+            );
+        }
+        return format!("Could not find a provider for Bitfix Lua script URL: {url}");
+    }
+    format!("could not find mod provider for {url}")
 }
 
 impl ProviderError {
@@ -192,3 +207,55 @@ pub struct ProviderParameter<'a> {
 }
 
 inventory::collect!(ProviderFactory);
+
+#[cfg(test)]
+mod bitfix_provider_error_tests {
+    use super::*;
+
+    #[test]
+    fn bitfix_missing_local_script_has_actionable_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ModStore::new(tmp.path(), &HashMap::new()).unwrap();
+        let path = tmp.path().join("aggro_cap.LUA");
+        let url = path.to_string_lossy().into_owned();
+        let error = store
+            .get_provider(&url)
+            .err()
+            .expect("missing local script");
+        assert!(matches!(&error, ProviderError::ProviderNotFound { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Bitfix Lua script is missing or inaccessible: {url}. Re-import the script through the Bitfix menu."
+            )
+        );
+        std::fs::write(&path, "return {}").unwrap();
+        assert!(store.get_provider(&url).is_ok());
+    }
+
+    #[test]
+    fn bitfix_unsupported_remote_url_is_not_reported_as_missing_local_file() {
+        let url = "ftp://example.com/fix.lua?download=1#fragment";
+        let error = ProviderError::ProviderNotFound { url: url.into() };
+        assert_eq!(
+            error.to_string(),
+            format!("Could not find a provider for Bitfix Lua script URL: {url}")
+        );
+    }
+
+    #[test]
+    fn bitfix_error_wording_does_not_change_ordinary_mod_errors() {
+        for url in [
+            "missing.pak",
+            "missing.zip",
+            "invalid-mod-url",
+            "https://example.com/fix.lua.zip",
+        ] {
+            let error = ProviderError::ProviderNotFound { url: url.into() };
+            assert_eq!(
+                error.to_string(),
+                format!("could not find mod provider for {url}")
+            );
+        }
+    }
+}

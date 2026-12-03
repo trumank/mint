@@ -1,9 +1,24 @@
 use crate::gui::*;
 
 impl App {
-    /// A cache-only check before starting either manual or post-cache installation.
+    pub(in crate::gui) fn preflight_bitfix_sources(&mut self) -> bool {
+        match crate::bitfix::persist_local_sources(&mut self.state) {
+            Ok(()) => true,
+            Err(error) => {
+                self.status_state.last_action = Some(LastAction::failure(format!(
+                    "Could not preserve Bitfix sources: {error}"
+                )));
+                false
+            }
+        }
+    }
+
+    /// Check before starting either manual or post-cache installation.
     /// Never silently skip mods or change the user's selection.
     pub(in crate::gui) fn preflight_unavailable_mods(&mut self, after_cache_update: bool) -> bool {
+        if !self.preflight_bitfix_sources() {
+            return false;
+        }
         let data = &self.state.mod_data;
         let store = &self.state.store;
         // Nonexistent local files should never be discovered only after an

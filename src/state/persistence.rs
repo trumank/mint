@@ -59,6 +59,9 @@ impl State {
             mod_data,
             store,
         };
+        if let Err(error) = crate::bitfix::persist_local_sources(&mut state) {
+            tracing::warn!(%error, "Bitfix source migration incomplete");
+        }
         // CLI callers have no frame loop; GUI recovery is dispatched separately.
         if recover_sync && super::local_consolidation::journal_pending(&state.dirs.config_dir) {
             let result = super::local_consolidation::recover(

@@ -115,6 +115,9 @@ impl App {
                                 );
                             }
                             if button.clicked() {
+                                if !self.preflight_bitfix_sources() {
+                                    return;
+                                }
                                 self.status_state.last_action = None;
                                 if let Some(pak_path) = &self.state.config.drg_pak_path {
                                     let mut mods = HashSet::default();

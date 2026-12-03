@@ -46,12 +46,43 @@ fn sync_impl(
         deactivate(&bin)?;
     }
 
-    // Now remove old managed patches after DLL validation.
     let old: HashSet<String> = match fs::read_to_string(&manifest) {
         Ok(text) => text.lines().map(str::to_string).collect(),
         Err(e) if e.kind() == ErrorKind::NotFound => HashSet::new(),
         Err(e) => return Err(e.into()),
     };
+    // Read every source and validate all conflicts before removing any game-side copy.
+    let mut seen = HashSet::new();
+    let mut prepared = Vec::new();
+    for &(mod_name, path) in patches {
+        let name = Path::new(mod_name)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| err(format!("bad bitfix patch name: {mod_name}")))?;
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(err(format!("two bitfix patches are both named {name}")));
+        }
+        let data = fs::read(path)?;
+        let target = dir.join(&name);
+        let managed = old.contains(&name)
+            || (cfg!(windows)
+                && old
+                    .iter()
+                    .any(|old_name| old_name.eq_ignore_ascii_case(&name)));
+        if !managed && target.exists() {
+            // A hand-installed file of the same name: bitfix loads it either way, so keep it when
+            // it is the same patch and refuse to clobber it when it is not.
+            if fs::read(&target)? == data {
+                info!("bitfix: {name} is already installed by hand; leaving it");
+                continue;
+            }
+            return Err(err(format!(
+                "{} already exists and was not installed by mint; remove or rename it",
+                target.display()
+            )));
+        }
+        prepared.push((name, data));
+    }
     for name in &old {
         remove_if_exists(&dir.join(name))?;
     }
@@ -70,29 +101,8 @@ fn sync_impl(
 
     fs::create_dir_all(&dir)?;
     let mut installed = Vec::new();
-    for &(mod_name, path) in patches {
-        let name = Path::new(mod_name)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .ok_or_else(|| err(format!("bad bitfix patch name: {mod_name}")))?;
-        if installed.contains(&name) {
-            return Err(err(format!("two bitfix patches are both named {name}")));
-        }
-        let data = fs::read(path)?;
-        let target = dir.join(&name);
-        if !old.contains(&name) && target.exists() {
-            // A hand-installed file of the same name: bitfix loads it either way, so keep it when
-            // it is the same patch and refuse to clobber it when it is not.
-            if fs::read(&target)? == data {
-                info!("bitfix: {name} is already installed by hand; leaving it");
-                continue;
-            }
-            return Err(err(format!(
-                "{} already exists and was not installed by mint; remove or rename it",
-                target.display()
-            )));
-        }
-        fs::write(&target, &data)?;
+    for (name, data) in prepared {
+        fs::write(dir.join(&name), &data)?;
         installed.push(name);
     }
     fs::write(&manifest, installed.join("\n"))?;

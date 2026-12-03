@@ -107,6 +107,24 @@ impl ResolveMods {
             ));
             return;
         }
+        let specs = if from_bitfix {
+            let storage = app.state.dirs.data_dir.join("bitfix-scripts");
+            match specs
+                .iter()
+                .map(|spec| crate::bitfix::import_local_spec(&storage, spec))
+                .collect::<Result<Vec<_>, _>>()
+            {
+                Ok(specs) => specs,
+                Err(error) => {
+                    app.status_state.last_action = Some(LastAction::failure(format!(
+                        "Could not store Bitfix script: {error}"
+                    )));
+                    return;
+                }
+            }
+        } else {
+            specs
+        };
         let profile = app.state.mod_data.active_profile.clone();
         let profile_id = app.state.mod_data.profiles[&profile].id.clone();
         let input = if from_bitfix {

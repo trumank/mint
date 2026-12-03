@@ -131,7 +131,7 @@ impl App {
         if self.install_state.integrate_rid.is_some() || self.install_state.update_rid.is_some() {
             return;
         }
-        if !self.preflight_bitfix_proxy() {
+        if !self.preflight_bitfix_sources() || !self.preflight_bitfix_proxy() {
             return;
         }
         let data = &self.state.mod_data;
