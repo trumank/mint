@@ -48,7 +48,7 @@ async-trait = "0.1.89"
 clap = { version = "4.5.46", features = ["derive"] }
 dialoguer = "0.11.0"
 directories = "6.0.0"
-eframe = "0.31.1"
+eframe = { version = "0.31.1", features = ["persistence"] }
 egui = "0.31.1"
 egui_extras = { version = "0.31.1", features = ["svg"] }
 egui_commonmark = "0.20.0"

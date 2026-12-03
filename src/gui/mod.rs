@@ -103,8 +103,12 @@ type ProfileIssuesEntry = ((u64, (u64, u64)), crate::mod_identity::ProfileIssues
 pub fn gui(dirs: Dirs, args: Option<Vec<String>>) -> Result<(), MintError> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id("mintfixed")
             .with_inner_size([900.0, 500.0])
             .with_drag_and_drop(true),
+        // Keep window geometry and egui's persistent widget state together with
+        // the resolved application data, independently of the release title.
+        persistence_path: Some(dirs.data_dir.join("ui_state.ron")),
         ..Default::default()
     };
     eframe::run_native(
