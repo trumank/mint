@@ -727,3 +727,104 @@ fn unavailable_preflight_requires_the_requested_download_on_disk() {
     assert!(has_cached_download(&format!("{url}#7/41"), &cache, &blobs));
     assert!(!has_cached_download(url, &cache, &blobs));
 }
+
+#[tokio::test]
+async fn missing_modfile_blob_falls_back_to_exact_file_lookup() {
+    let cache = Arc::new(RwLock::new(ConfigWrapper::<VersionAnnotatedCache>::memory(
+        VersionAnnotatedCache::default(),
+    )));
+    let temp = tempfile::tempdir().unwrap();
+    let blobs = BlobCache::new(temp.path());
+    let blob = blobs.write(b"cached file").unwrap();
+    let path = blobs.get_path(&blob).unwrap();
+    let url = "https://mod.io/g/drg/m/refactor-offline-mod#7/42";
+    cache
+        .write()
+        .unwrap()
+        .get_mut::<ModioCache>(MODIO_PROVIDER_ID)
+        .modfile_blobs
+        .insert(42, blob);
+    let mut mock = MockDrgModio::new();
+    mock.expect_fetch_file()
+        .times(1)
+        .returning(|url, mod_id, modfile_id| {
+            assert_eq!((mod_id, modfile_id), (7, 42));
+            Err(DrgModioError::ModFileNotFound {
+                url,
+                mod_id,
+                modfile_id,
+            })
+        });
+    let provider = ModioProvider::new(mock);
+    let resolution = ModResolution::resolvable(url.into());
+    assert_eq!(
+        provider
+            .fetch_mod(&resolution, false, cache.clone(), &blobs, None)
+            .await
+            .unwrap(),
+        path
+    );
+    std::fs::remove_file(&path).unwrap();
+    let error = provider
+        .fetch_mod(&resolution, false, cache, &blobs, None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.opt_mod_id(), Some(7));
+    assert!(!is_unavailable_error(&error));
+    assert!(error.to_string().contains("file ID 42"));
+}
+
+#[tokio::test]
+async fn missing_modfile_refresh_changes_latest_but_not_explicit_pin() {
+    let cache = Arc::new(RwLock::new(ConfigWrapper::<VersionAnnotatedCache>::memory(
+        VersionAnnotatedCache::default(),
+    )));
+    let mut fresh = refactor_sample_cached_mod();
+    fresh.latest_modfile = Some(43);
+    fresh.modfiles.retain(|file| file.id != 42);
+    fresh.modfiles.push(ModioFile {
+        id: 43,
+        date_added: 3,
+        version: Some("v3".into()),
+        changelog: None,
+    });
+    {
+        let mut lock = cache.write().unwrap();
+        let state = lock.get_mut::<ModioCache>(MODIO_PROVIDER_ID);
+        state.mods.insert(7, refactor_sample_cached_mod());
+        state.mod_id_map.insert("refactor-offline-mod".into(), 7);
+        state.dependencies.insert(7, Vec::new());
+    }
+    let mut mock = MockDrgModio::new();
+    mock.expect_fetch_mod().times(1).returning(move |_, id| {
+        assert_eq!(id, 7);
+        Ok(fresh.clone())
+    });
+    let provider = ModioProvider::new(mock);
+    let latest = format_spec("refactor-offline-mod", 7, None);
+    let pinned = format_spec("refactor-offline-mod", 7, Some(42));
+    let ModResponse::Redirect(before) = provider
+        .resolve_mod(&latest, false, cache.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("expected a redirect");
+    };
+    assert_eq!(pinned_file(&before.url), Some((7, 42)));
+    let ModResponse::Redirect(after) = provider
+        .resolve_mod(&latest, true, cache.clone())
+        .await
+        .unwrap()
+    else {
+        panic!("expected a redirect");
+    };
+    assert_eq!(pinned_file(&after.url), Some((7, 43)));
+    let ModResponse::Resolve(info) = provider.resolve_mod(&pinned, false, cache).await.unwrap()
+    else {
+        panic!("expected an exact resolution");
+    };
+    // Keep an explicit pin even if its cached metadata no longer lists it:
+    // a locally cached archive can still be valid, and a missing one must fail
+    // rather than being silently replaced by the latest version.
+    assert_eq!(pinned_file(&info.resolution.url.0), Some((7, 42)));
+}

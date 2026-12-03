@@ -230,7 +230,7 @@ impl BlobCache {
 
     pub(super) fn get_path(&self, blob: &BlobRef) -> Option<PathBuf> {
         let path = self.path.join(&blob.0);
-        path.exists().then_some(path)
+        path.is_file().then_some(path)
     }
 }
 

@@ -241,9 +241,14 @@ impl DrgModio for modio::Modio {
                 modfile_id,
             })?;
 
-        files.into_iter().next().ok_or(DrgModioError::GenericError {
-            msg: "mod.io returned no mod file for the requested ID",
-        })
+        files
+            .into_iter()
+            .find(|file| file.id == modfile_id)
+            .ok_or(DrgModioError::ModFileNotFound {
+                url,
+                mod_id,
+                modfile_id,
+            })
     }
 
     async fn fetch_dependencies(

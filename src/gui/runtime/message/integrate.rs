@@ -8,9 +8,13 @@ use crate::providers::{
     FetchProgress, ModInfo, ModResolution, ModSpecification, ModStore, ProviderError,
 };
 use mint_lib::mod_info::MetaConfig;
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 use tokio::sync::mpsc::{self, Sender};
-use tracing::error;
+use tracing::{error, warn};
 
 #[derive(Debug)]
 pub struct Integrate {
@@ -113,17 +117,92 @@ async fn integrate_async(
     rid: RequestID,
     message_tx: Sender<Message>,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
-    let update = false;
     let mut entries = entries;
     if !config.bitfix_enabled {
         entries.retain(|entry| !crate::bitfix::is_patch_spec(&entry.spec));
     }
+    let mut refreshed = HashSet::new();
+    let (selection, paths) = loop {
+        match prepare_installation(&store, ctx.clone(), &entries, rid, message_tx.clone()).await {
+            Ok(prepared) => break prepared,
+            Err(error) => {
+                let Some(spec) = missing_file_refresh_spec(&error, &mut refreshed) else {
+                    return Err(error);
+                };
+                warn!(
+                    "{error}; refreshing {} and resolving the original profile again",
+                    spec.url
+                );
+                // Bypass the event cursor and refresh only the affected mod. Keep the
+                // original entries unchanged: explicit pins must never follow Latest.
+                store.resolve_mod(spec, true).await?;
+                store.save_cache_metadata()?;
+            }
+        }
+    };
+    message_tx
+        .send(Message::InstallPhase {
+            rid,
+            phase: InstallPhase::Integrating,
+        })
+        .await
+        .ok();
+    ctx.request_repaint();
+
+    tokio::task::spawn_blocking(|| {
+        crate::integrate::integrate_with_report(
+            fsd_pak,
+            config,
+            selection.mods.into_iter().zip(paths).collect(),
+            selection.locations,
+            selection.skipped,
+        )
+    })
+    .await?
+}
+
+/// Claim one targeted refresh per mod, not per file, for this installation.
+fn missing_file_refresh_spec(
+    error: &IntegrationError,
+    refreshed: &mut HashSet<u32>,
+) -> Option<ModSpecification> {
+    let IntegrationError::ProviderError {
+        source: ProviderError::DrgModioError { source },
+    } = error
+    else {
+        return None;
+    };
+    let (mod_id, file_id, url) = source.missing_file()?;
+    if crate::providers::modio::pinned_file(url) != Some((mod_id, file_id)) {
+        return None;
+    }
+    let (base, _) = url.split_once('#')?;
+    if !refreshed.insert(mod_id) {
+        return None;
+    }
+    Some(ModSpecification::new(format!("{base}#{mod_id}")))
+}
+
+async fn prepare_installation(
+    store: &ModStore,
+    ctx: egui::Context,
+    entries: &[crate::state::InstallEntry],
+    rid: RequestID,
+    message_tx: Sender<Message>,
+) -> Result<
+    (
+        crate::installation::validation::InstallSelection,
+        Vec<PathBuf>,
+    ),
+    IntegrationError,
+> {
+    let update = false;
     let mod_specs: Vec<_> = entries.iter().map(|entry| entry.spec.clone()).collect();
 
     let mods = store.resolve_mods(&mod_specs, update).await?;
 
-    let selection = crate::installation::validation::select_installation_inputs(&entries, &mods)?;
-    let to_integrate = selection.mods;
+    let selection = crate::installation::validation::select_installation_inputs(entries, &mods)?;
+    let to_integrate = &selection.mods;
     // Report phases from the actual async operation, not from guessed download progress.
     message_tx
         .send(Message::InstallPhase {
@@ -133,8 +212,6 @@ async fn integrate_async(
         .await
         .ok();
     ctx.request_repaint();
-    let stage_tx = message_tx.clone();
-    let stage_ctx = ctx.clone();
     // Index aliases once so every represented row receives fetch progress.
     let identity = |info: &ModInfo| {
         use crate::mod_identity::Artifact;
@@ -171,7 +248,7 @@ async fn integrate_async(
 
     let (tx, mut rx) = mpsc::channel::<FetchProgress>(10);
 
-    tokio::spawn(async move {
+    let progress_task = tokio::spawn(async move {
         while let Some(progress) = rx.recv().await {
             if let Some(specs) = res_map.get(progress.resolution()) {
                 let progress: SpecFetchProgress = progress.into();
@@ -190,24 +267,44 @@ async fn integrate_async(
         }
     });
 
-    let paths = store.fetch_mods_ordered(&urls, update, Some(tx)).await?;
-    stage_tx
-        .send(Message::InstallPhase {
-            rid,
-            phase: InstallPhase::Integrating,
-        })
-        .await
-        .ok();
-    stage_ctx.request_repaint();
+    let paths = store.fetch_mods_ordered(&urls, update, Some(tx)).await;
+    // Drain the first attempt's progress before a retry can publish new progress.
+    let _ = progress_task.await;
+    Ok((selection, paths?))
+}
 
-    tokio::task::spawn_blocking(|| {
-        crate::integrate::integrate_with_report(
-            fsd_pak,
-            config,
-            to_integrate.into_iter().zip(paths).collect(),
-            selection.locations,
-            selection.skipped,
-        )
-    })
-    .await?
+#[cfg(test)]
+mod missing_file_recovery_tests {
+    use super::*;
+    use crate::providers::modio::DrgModioError;
+
+    fn missing(file: u32) -> IntegrationError {
+        ProviderError::DrgModioError {
+            source: DrgModioError::ModFileNotFound {
+                url: format!("https://mod.io/g/drg/m/example#7/{file}"),
+                mod_id: 7,
+                modfile_id: file,
+            },
+        }
+        .into()
+    }
+
+    #[test]
+    fn missing_file_refreshes_latest_only_once_per_mod() {
+        let mut refreshed = HashSet::new();
+        let spec = missing_file_refresh_spec(&missing(42), &mut refreshed).unwrap();
+        assert_eq!(spec.url, "https://mod.io/g/drg/m/example#7");
+        assert!(missing_file_refresh_spec(&missing(43), &mut refreshed).is_none());
+    }
+
+    #[test]
+    fn unrelated_errors_do_not_trigger_refresh() {
+        let mut refreshed = HashSet::new();
+        let error = ProviderError::DrgModioError {
+            source: DrgModioError::MissingOauthToken,
+        }
+        .into();
+        assert!(missing_file_refresh_spec(&error, &mut refreshed).is_none());
+        assert!(refreshed.is_empty());
+    }
 }
