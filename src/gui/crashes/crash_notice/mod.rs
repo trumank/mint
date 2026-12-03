@@ -22,8 +22,16 @@ enum ModAttribution {
     Candidates(Vec<String>),
 }
 
+type ScriptBlame = std::sync::Arc<Result<crate::bitfix::ScriptBlame, String>>;
+
 /// What the report shows about bitfix, with the scripts in the game folder when it was read.
-type BitfixEvidence = (crate::bitfix::CrashEvidence, Vec<String>);
+#[derive(Clone)]
+struct BitfixEvidence {
+    evidence: crate::bitfix::CrashEvidence,
+    scripts: Vec<String>,
+    /// Which scripts patch the crashing code; `None` until the monitor thread has replayed them.
+    blame: Option<ScriptBlame>,
+}
 
 fn bitfix_evidence(report: &str, reports_dir: &Path) -> Option<BitfixEvidence> {
     let evidence = crate::bitfix::crash_evidence(report)?;
@@ -31,7 +39,62 @@ fn bitfix_evidence(report: &str, reports_dir: &Path) -> Option<BitfixEvidence> {
         .parent()
         .map(crate::bitfix::installed_script_names)
         .unwrap_or_default();
-    Some((evidence, scripts))
+    Some(BitfixEvidence {
+        evidence,
+        scripts,
+        blame: None,
+    })
+}
+
+/// Replay the installed scripts against the game exe. This reads the whole exe and scans it, so
+/// it runs on the monitor thread only, and only for a crash that had the proxy loaded.
+fn blame_bitfix_scripts(crash: &RecentCrash) -> Option<ScriptBlame> {
+    crash.bitfix.as_ref()?;
+    let bin = crash.path.parent()?.parent()?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&crash.path)
+        .ok()?
+        .take(MAX_REPORT_READ)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let report = String::from_utf8_lossy(&bytes);
+    Some(std::sync::Arc::new(crate::bitfix::blame_scripts(
+        &report, bin,
+    )))
+}
+
+fn show_script_blame(ui: &mut egui::Ui, blame: Option<&ScriptBlame>) {
+    let blame = match blame.map(|blame| blame.as_ref()) {
+        None => {
+            ui.weak("Checking which scripts patch the crashing code…");
+            return;
+        }
+        Some(Err(error)) => {
+            ui.weak(format!("Could not check the scripts: {error}"));
+            return;
+        }
+        Some(Ok(blame)) => blame,
+    };
+    for hit in &blame.hits {
+        let place = match (hit.frame, hit.distance) {
+            (None, 0) => "rewrites the instruction that crashed".to_owned(),
+            (None, distance) => format!("patches code {distance} bytes from the crash"),
+            (Some(frame), _) => format!("patches code near call stack entry {frame}"),
+        };
+        ui.add(egui::Label::new(format!("• {} ({}) {place}", hit.script, hit.patch)).wrap());
+    }
+    if blame.hits.is_empty() {
+        ui.weak(if blame.site_modified == Some(true) {
+            "The crashing code differs from the game file, but no installed script patches it; another hook may."
+        } else {
+            "No installed script patches code near this crash."
+        });
+    } else {
+        ui.weak("Found by replaying the installed scripts on the game exe.");
+    }
+    for failed in &blame.failed {
+        ui.weak(format!("Not checked: {failed}"));
+    }
 }
 
 #[derive(Clone)]
@@ -279,9 +342,15 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                     ui.weak("No matching mod identified.");
                 }
             }
-            if let Some((evidence, scripts)) = &crash.bitfix {
+            if let Some(BitfixEvidence {
+                evidence,
+                scripts,
+                blame,
+            }) = &crash.bitfix
+            {
                 ui.separator();
                 ui.label(egui::RichText::new("Bitfix").strong());
+                show_script_blame(ui, blame.as_ref());
                 let summary = match evidence {
                     crate::bitfix::CrashEvidence::InStack => {
                         "The Bitfix DLL (d3d9.dll) appears in the crash stack; a Bitfix script is a likely cause."
@@ -355,6 +424,7 @@ const CRASH_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 enum CrashEvent {
     New(RecentCrash),
     Attribution(PathBuf, ModAttribution),
+    BitfixBlame(PathBuf, ScriptBlame),
 }
 
 type ReportStamp = (u64, std::time::SystemTime);
@@ -439,12 +509,24 @@ impl CrashMonitor {
                             crash.attribution.clone(),
                         ));
                         repaint.request_repaint();
+                        // The startup notice is built on the GUI thread without the replay.
+                        if let Some(blame) = blame_bitfix_scripts(&crash) {
+                            let _ = send_report
+                                .send(CrashEvent::BitfixBlame(crash.path.clone(), blame));
+                            repaint.request_repaint();
+                        }
                         watched.push((crash, None));
                     }
                     while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
                         stop_rx.recv_timeout(CRASH_POLL_INTERVAL)
                     {
-                        if let Some(crash) = find_new_report(&reports_dir, &seen_file, &mut known) {
+                        if let Some(mut crash) =
+                            find_new_report(&reports_dir, &seen_file, &mut known)
+                        {
+                            let blame = blame_bitfix_scripts(&crash);
+                            if let Some(bitfix) = crash.bitfix.as_mut() {
+                                bitfix.blame = blame;
+                            }
                             watched.retain(|(previous, _)| previous.path != crash.path);
                             // Bound retained reports even if several crashes arrive before dismissal.
                             if watched.len() >= 8 {
@@ -495,6 +577,16 @@ impl CrashMonitor {
                         self.pending.as_mut().filter(|report| report.path == path)
                     {
                         pending.attribution = attribution;
+                    }
+                    continue;
+                }
+                CrashEvent::BitfixBlame(path, blame) => {
+                    for report in shown.iter_mut().chain(self.pending.iter_mut()) {
+                        if report.path == path
+                            && let Some(bitfix) = report.bitfix.as_mut()
+                        {
+                            bitfix.blame = Some(blame.clone());
+                        }
                     }
                     continue;
                 }

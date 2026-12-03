@@ -13,10 +13,12 @@
 
 use crate::providers::{ModInfo, ModSpecification};
 
+mod crash;
 mod discovery;
 mod proxy;
 mod sync;
 
+pub(crate) use crash::{ScriptBlame, blame_scripts};
 pub(crate) use discovery::import_existing;
 pub use proxy::conflicting_proxy;
 pub use sync::{disable, sync};
