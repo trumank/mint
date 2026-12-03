@@ -6,7 +6,7 @@ const BUG_REPORT: &str = "https://github.com/Wasserkleber/mintfixed/issues/new?t
 const FEATURE_REQUEST: &str =
     "https://github.com/Wasserkleber/mintfixed/issues/new?title=%5BFeature%5D%20";
 const GITHUB: &str = "https://github.com/Wasserkleber/mintfixed";
-const CREDITS: &str = "https://github.com/Wasserkleber/mintfixed/blob/beta/README.md#credits";
+const CREDITS: &str = "https://github.com/Wasserkleber/mintfixed/blob/master/README.md#credits";
 
 fn open_id() -> egui::Id {
     egui::Id::new("mintfixed_help_window_open")
