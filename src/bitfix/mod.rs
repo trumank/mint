@@ -42,6 +42,67 @@ pub(crate) fn is_patch_spec(spec: &ModSpecification) -> bool {
         .ends_with(".lua")
 }
 
+/// What a BP-Crash-Reporter report says about bitfix in the crashed process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CrashEvidence {
+    /// The bundled DLL was loaded, so its Lua patches were applied to the game's code.
+    Loaded,
+    /// The faulting instruction or the native call stack is inside a `d3d9.dll`.
+    InStack,
+}
+
+/// `SizeOfImage` from a PE header: the size the reporter lists for a loaded module.
+fn image_size(dll: &[u8]) -> Option<u64> {
+    let pe = u32::from_le_bytes(dll.get(0x3c..0x40)?.try_into().ok()?) as usize;
+    Some(u32::from_le_bytes(dll.get(pe + 80..pe + 84)?.try_into().ok()?).into())
+}
+
+/// Read a crash report for signs of bitfix. The game loads the system `d3d9.dll` under the same
+/// name, so the proxy is told apart by its image size in the report's module list.
+// ponytail: only the bundled build is recognised; keep a list of sizes if hand-installed or
+// older builds need detecting. A stack frame cannot say which d3d9.dll it is in, so with the
+// proxy loaded any d3d9.dll frame counts.
+pub(crate) fn crash_evidence(report: &str) -> Option<CrashEvidence> {
+    let ours = image_size(DLL)?;
+    let (mut section, mut loaded, mut in_stack) = ("", false, false);
+    for line in report.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix("--- ") {
+            section = name;
+            continue;
+        }
+        let is_proxy_name = line.to_ascii_lowercase().contains("d3d9.dll");
+        if section.starts_with("loaded modules") {
+            let mut fields = line.split_whitespace();
+            let size = fields
+                .nth(1)
+                .and_then(|size| u64::from_str_radix(size.trim_start_matches("0x"), 16).ok());
+            loaded |= is_proxy_name && size == Some(ours);
+        } else if section.starts_with("faulting instruction")
+            || section.starts_with("native call stack")
+        {
+            in_stack |= is_proxy_name;
+        }
+    }
+    loaded.then_some(if in_stack {
+        CrashEvidence::InStack
+    } else {
+        CrashEvidence::Loaded
+    })
+}
+
+/// Names of the `*.lua` patches now in the game's bitfix folder, managed or hand-installed.
+pub(crate) fn installed_script_names(bin: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(bin.join(PATCH_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.to_ascii_lowercase().ends_with(".lua"))
+        .collect();
+    names.sort();
+    names
+}
+
 #[cfg(test)]
 mod tests {
     use fs_err as fs;
@@ -71,6 +132,31 @@ mod tests {
     }
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn crash_evidence_tells_the_proxy_from_the_system_d3d9() {
+        let size = image_size(DLL).unwrap();
+        let report = |modules: &str, frame: &str| {
+            format!(
+                "=== BPCrashHandler report ===\n--- loaded modules ---\n  0x00007FF618D60000  \
+                 0x06D32000  FSD-Win64-Shipping.exe\n{modules}\n--- faulting instruction ---\n\
+                 FSD-Win64-Shipping.exe!Foo+0xC\n\n--- native call stack (probable return \
+                 addresses, any module) ---\n   0  {frame}\n"
+            )
+        };
+        let system = "  0x00007FFCDC510000  0x001D1000  d3d9.dll";
+        let proxy = format!("  0x00007FFCDC000000  0x{size:08X}  d3d9.dll\n{system}");
+        let game = "FSD-Win64-Shipping.exe!Bar+0x1";
+        assert_eq!(crash_evidence(&report(system, "d3d9.dll+0x10")), None);
+        assert_eq!(
+            crash_evidence(&report(&proxy, game)),
+            Some(CrashEvidence::Loaded)
+        );
+        assert_eq!(
+            crash_evidence(&report(&proxy, "d3d9.dll+0x10")),
+            Some(CrashEvidence::InStack)
+        );
+    }
 
     #[test]
     fn bundled_dll_matches_pinned_release() {

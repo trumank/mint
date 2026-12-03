@@ -22,6 +22,18 @@ enum ModAttribution {
     Candidates(Vec<String>),
 }
 
+/// What the report shows about bitfix, with the scripts in the game folder when it was read.
+type BitfixEvidence = (crate::bitfix::CrashEvidence, Vec<String>);
+
+fn bitfix_evidence(report: &str, reports_dir: &Path) -> Option<BitfixEvidence> {
+    let evidence = crate::bitfix::crash_evidence(report)?;
+    let scripts = reports_dir
+        .parent()
+        .map(crate::bitfix::installed_script_names)
+        .unwrap_or_default();
+    Some((evidence, scripts))
+}
+
 #[derive(Clone)]
 pub(in crate::gui) struct RecentCrash {
     path: PathBuf,
@@ -30,6 +42,7 @@ pub(in crate::gui) struct RecentCrash {
     timestamp: String,
     detail: Option<String>,
     attribution: ModAttribution,
+    bitfix: Option<BitfixEvidence>,
     open_error: Option<String>,
 }
 
@@ -69,9 +82,9 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
                 .and_then(|line| line.split_once(':').map(|(_, s)| s.trim().to_owned()))
                 .filter(|line| !line.is_empty())
                 .unwrap_or_default();
-            Some((name, path, detail))
+            Some((name, path, detail, bitfix_evidence(&body, reports_dir)))
         });
-    let (name, path, detail) = latest?;
+    let (name, path, detail, bitfix) = latest?;
     // Full path disambiguates multiple DRG installations using the same appdata.
     let id = path.to_string_lossy();
     if std::fs::read_to_string(seen_file)
@@ -84,6 +97,7 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
         timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
         name,
         attribution: read_mod_attribution(&path),
+        bitfix,
         path,
         seen_file: seen_file.to_path_buf(),
         detail: (!detail.is_empty()).then_some(detail),
@@ -264,6 +278,26 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                 ModAttribution::NoMatch => {
                     ui.weak("No matching mod identified.");
                 }
+            }
+            if let Some((evidence, scripts)) = &crash.bitfix {
+                ui.separator();
+                ui.label(egui::RichText::new("Bitfix").strong());
+                let summary = match evidence {
+                    crate::bitfix::CrashEvidence::InStack => {
+                        "The Bitfix DLL (d3d9.dll) appears in the crash stack; a Bitfix script is a likely cause."
+                    }
+                    crate::bitfix::CrashEvidence::Loaded => {
+                        "Bitfix was loaded in this session. Its scripts patch game code directly, so mod attribution cannot see them."
+                    }
+                };
+                ui.add(egui::Label::new(summary).wrap());
+                if !scripts.is_empty() {
+                    ui.add(
+                        egui::Label::new(format!("Scripts installed now: {}", scripts.join(", ")))
+                            .wrap(),
+                    );
+                }
+                ui.weak("To rule it out, turn off Enable Bitfix in Settings.");
             }
             ui.separator();
             ui.label("Crash report:");
@@ -587,6 +621,7 @@ fn find_new_report(
             timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
             name,
             attribution: read_mod_attribution(&path),
+            bitfix: bitfix_evidence(&text, reports_dir),
             path,
             seen_file: seen_file.to_path_buf(),
             detail,
