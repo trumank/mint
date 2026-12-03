@@ -103,11 +103,13 @@ mod title_bar_icon;
 /// A profile's issues, keyed by the revisions they were computed against.
 type ProfileIssuesEntry = ((u64, (u64, u64)), crate::mod_identity::ProfileIssues);
 
+const DEFAULT_WINDOW_SIZE: [f32; 2] = [900.0, 500.0];
+
 pub fn gui(dirs: Dirs, args: Option<Vec<String>>) -> Result<(), MintError> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("mintfixed")
-            .with_inner_size([900.0, 500.0])
+            .with_inner_size(DEFAULT_WINDOW_SIZE)
             .with_drag_and_drop(true)
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!(

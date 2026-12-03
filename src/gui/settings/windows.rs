@@ -353,6 +353,17 @@ impl App {
                         });
                         ui.end_row();
 
+                        ui.label("Window size:");
+                        if ui.add(crate::gui::mint_text_button("Reset window size"))
+                            .on_hover_text("Restore the default window size without changing mod groups or other settings.")
+                            .clicked()
+                        {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(DEFAULT_WINDOW_SIZE.into()));
+                        }
+                        ui.end_row();
+
                         #[cfg(windows)]
                         {
                             ui.label("Show startup console:");
