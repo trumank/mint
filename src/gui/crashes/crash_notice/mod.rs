@@ -12,6 +12,7 @@ const MAX_ATTRIBUTION_READ: u64 = 32 * 1024 * 1024;
 const MAX_STARTUP_SCAN: usize = 50;
 const SEEN_FILE: &str = "bpcrash-last-acknowledged.txt";
 const ATTRIBUTION_MARKER: &str = "--- mintfixed mod attribution (bpcrash.exe) ---";
+const BITFIX_MARKER: &str = "--- bitfix patches (written by bpcrash.exe from bitfix.txt) ---";
 const BLUEPRINT_MARKER: &str = "--- blueprint function compatibility (mintfixed) ---";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,6 +31,7 @@ pub(in crate::gui) struct RecentCrash {
     timestamp: String,
     detail: Option<String>,
     attribution: ModAttribution,
+    bitfix: Vec<String>,
     open_error: Option<String>,
 }
 
@@ -84,6 +86,7 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
         timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
         name,
         attribution: read_mod_attribution(&path),
+        bitfix: read_bitfix(&path),
         path,
         seen_file: seen_file.to_path_buf(),
         detail: (!detail.is_empty()).then_some(detail),
@@ -107,6 +110,33 @@ fn read_mod_attribution(path: &Path) -> ModAttribution {
         return ModAttribution::Unavailable;
     }
     parse_mod_attribution(&String::from_utf8_lossy(&bytes))
+}
+
+fn read_bitfix(path: &Path) -> Vec<String> {
+    let mut bytes = Vec::new();
+    let read = std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_ATTRIBUTION_READ).read_to_end(&mut bytes));
+    match read {
+        Ok(_) => parse_bitfix(&String::from_utf8_lossy(&bytes)),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// What BP-Crash-Reporter says about Bitfix patches at this crash, one line per finding with its
+/// verdict last. The reporter works it out after the game exits, from Bitfix's own log of the
+/// crashed session; nothing is analysed here.
+fn parse_bitfix(body: &str) -> Vec<String> {
+    body.lines()
+        .skip_while(|line| line.trim() != BITFIX_MARKER)
+        .skip(1)
+        .take_while(|line| !line.starts_with("---"))
+        .filter_map(|line| line.split_once(':'))
+        .filter_map(|(key, value)| match key.trim() {
+            "observed" | "changed" | "near" | "frame" => Some(format!("• {}", value.trim())),
+            "verdict" => Some(value.trim().to_owned()),
+            _ => None,
+        })
+        .collect()
 }
 
 // BP-Crash-Reporter 1.3.0 appends this section after the game exits.
@@ -265,6 +295,13 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                     ui.weak("No matching mod identified.");
                 }
             }
+            if !crash.bitfix.is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new("Bitfix patches").strong());
+                for line in &crash.bitfix {
+                    ui.add(egui::Label::new(line.as_str()).wrap());
+                }
+            }
             ui.separator();
             ui.label("Crash report:");
             if ui
@@ -321,6 +358,7 @@ const CRASH_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 enum CrashEvent {
     New(RecentCrash),
     Attribution(PathBuf, ModAttribution),
+    Bitfix(PathBuf, Vec<String>),
 }
 
 type ReportStamp = (u64, std::time::SystemTime);
@@ -350,6 +388,11 @@ fn refresh_attributions(
             if crash.attribution != attribution {
                 crash.attribution = attribution.clone();
                 send(CrashEvent::Attribution(crash.path.clone(), attribution));
+            }
+            let bitfix = read_bitfix(&crash.path);
+            if crash.bitfix != bitfix {
+                crash.bitfix = bitfix.clone();
+                send(CrashEvent::Bitfix(crash.path.clone(), bitfix));
             }
         }
         true
@@ -404,6 +447,8 @@ impl CrashMonitor {
                             crash.path.clone(),
                             crash.attribution.clone(),
                         ));
+                        let _ = send_report
+                            .send(CrashEvent::Bitfix(crash.path.clone(), crash.bitfix.clone()));
                         repaint.request_repaint();
                         watched.push((crash, None));
                     }
@@ -464,9 +509,21 @@ impl CrashMonitor {
                     }
                     continue;
                 }
+                CrashEvent::Bitfix(path, bitfix) => {
+                    for report in [shown.as_mut(), self.pending.as_mut()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if report.path == path {
+                            report.bitfix = bitfix.clone();
+                        }
+                    }
+                    continue;
+                }
             };
             if let Some(current) = shown.as_mut().filter(|current| current.path == report.path) {
                 current.attribution = report.attribution;
+                current.bitfix = report.bitfix;
                 continue;
             }
             // If multiple reports arrive together, prefer the newest. Keep
@@ -587,6 +644,7 @@ fn find_new_report(
             timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
             name,
             attribution: read_mod_attribution(&path),
+            bitfix: read_bitfix(&path),
             path,
             seen_file: seen_file.to_path_buf(),
             detail,

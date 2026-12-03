@@ -166,3 +166,61 @@ fn newest_crash_behind_self_tests_is_found() {
     assert!(latest.name.contains("235903"));
     assert_eq!(latest.detail.as_deref(), Some("newest crash"));
 }
+
+#[test]
+fn reads_the_reporters_bitfix_section_and_refreshes_it() {
+    const SECTION: &str = "
+--- bitfix patches (written by bpcrash.exe from bitfix.txt) ---
+session : 2026-11-15 18:00:31  bitfix v0.1.0, 7 patches ran, 57 bytes written
+observed: cap/1 wrote 1 of the 16 bytes at the crash address, and they were still there
+verdict : the crash is on code a bitfix script rewrote (observed above).
+
+--- next ---
+verdict : not ours
+";
+    assert_eq!(
+        parse_bitfix(SECTION),
+        [
+            "• cap/1 wrote 1 of the 16 bytes at the crash address, and they were still there",
+            "the crash is on code a bitfix script rewrote (observed above)."
+        ]
+    );
+    assert!(
+        parse_bitfix(
+            "verdict : no section here
+"
+        )
+        .is_empty()
+    );
+
+    // The reporter appends the section after the game exits, so a watched report picks it up.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bpcrash_20261115_180032_1_01_t1.txt");
+    std::fs::write(
+        &path,
+        "=== BPCrashHandler report ===
+reason  : crash
+",
+    )
+    .unwrap();
+    let crash = RecentCrash {
+        path: path.clone(),
+        seen_file: dir.path().join("seen"),
+        name: String::new(),
+        timestamp: String::new(),
+        detail: None,
+        attribution: read_mod_attribution(&path),
+        bitfix: read_bitfix(&path),
+        open_error: None,
+    };
+    assert!(crash.bitfix.is_empty());
+    let mut watched = vec![(crash, report_stamp(&path))];
+    let mut body = std::fs::read_to_string(&path).unwrap();
+    body.push_str(SECTION);
+    std::fs::write(&path, body).unwrap();
+    let mut events = Vec::new();
+    refresh_attributions(&mut watched, |event| events.push(event));
+    assert!(
+        matches!(events.as_slice(), [CrashEvent::Bitfix(found, lines)] if found == &path && lines.len() == 2)
+    );
+}
