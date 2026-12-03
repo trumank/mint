@@ -97,6 +97,9 @@ use request_counter::{RequestCounter, RequestID};
 
 use self::toggle_switch::toggle_switch;
 
+#[cfg(windows)]
+mod title_bar_icon;
+
 /// A profile's issues, keyed by the revisions they were computed against.
 type ProfileIssuesEntry = ((u64, (u64, u64)), crate::mod_identity::ProfileIssues);
 
@@ -105,7 +108,13 @@ pub fn gui(dirs: Dirs, args: Option<Vec<String>>) -> Result<(), MintError> {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("mintfixed")
             .with_inner_size([900.0, 500.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../assets/icons/mintfixed.png"
+                ))
+                .expect("bundled Mintfixed icon must be valid PNG"),
+            ),
         // Keep window geometry and egui's persistent widget state together with
         // the resolved application data, independently of the release title.
         persistence_path: Some(dirs.data_dir.join("ui_state.ron")),
@@ -253,6 +262,8 @@ struct PendingReplacementAddition {
 }
 
 pub struct App {
+    #[cfg(windows)]
+    title_bar_icon: title_bar_icon::TitleBarIcon,
     crash_history: crash_history::CrashHistory,
     bitfix_menu: bitfix_menu::BitfixMenu,
     args: Option<Vec<String>>,
@@ -426,6 +437,8 @@ impl App {
         let edit_history =
             edit_history::ModEditHistory::new(&state.mod_data, state.mod_data.revision());
         Ok(Self {
+            #[cfg(windows)]
+            title_bar_icon: Default::default(),
             crash_history: crash_history::CrashHistory::default(),
             bitfix_menu: bitfix_menu::BitfixMenu::default(),
             args,

@@ -3,6 +3,8 @@ use crate::gui::*;
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        self.title_bar_icon.update(frame);
         if self.consolidation.is_none() {
             group_controls::update_external_file_drag(ctx, frame);
         }
