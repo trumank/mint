@@ -103,6 +103,95 @@ fn large_profile_4096_mods_index_agrees_with_pairwise_matching() {
 }
 
 #[test]
+fn pending_metadata_only_counts_effectively_enabled_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ModStore::new(dir.path(), &HashMap::new()).unwrap();
+    let mut data = standalone_data(0);
+    let mut shared = vec![
+        member(
+            "enabled-member",
+            "https://mod.io/g/drg/m/enabled-member",
+            true,
+        ),
+        member(
+            "disabled-member",
+            "https://mod.io/g/drg/m/disabled-member",
+            true,
+        ),
+    ];
+    let mut overrides = MemberOverrides::default();
+    overrides.set(&mut shared[1], false);
+    data.groups.insert(
+        "Shared".into(),
+        ModGroup {
+            id: "shared-definition".into(),
+            description: None,
+            tint_color: None,
+            mods: shared,
+        },
+    );
+    data.profiles.get_mut("big").unwrap().mods = vec![
+        ModOrGroup::Individual(member("on", "https://mod.io/g/drg/m/standalone-on", true)),
+        ModOrGroup::Individual(member(
+            "off",
+            "https://mod.io/g/drg/m/standalone-off",
+            false,
+        )),
+        ModOrGroup::Group {
+            id: "active-group".into(),
+            group_name: "Shared".into(),
+            enabled: true,
+            member_overrides: overrides,
+        },
+        ModOrGroup::Group {
+            id: "inactive-group".into(),
+            group_name: "Shared".into(),
+            enabled: false,
+            member_overrides: Default::default(),
+        },
+    ];
+
+    let pending = ProfileIssues::collect(&data, "big", &store).pending;
+    assert_eq!(pending.len(), 2);
+    assert!(
+        pending
+            .iter()
+            .any(|entry| entry.ends_with("/standalone-on"))
+    );
+    assert!(
+        pending
+            .iter()
+            .any(|entry| entry.ends_with("/enabled-member"))
+    );
+
+    let mods = &mut data.profiles.get_mut("big").unwrap().mods;
+    if let ModOrGroup::Individual(mc) = &mut mods[1] {
+        mc.enabled = true;
+    } else {
+        panic!("expected standalone mod");
+    }
+    let pending = ProfileIssues::collect(&data, "big", &store).pending;
+    assert_eq!(pending.len(), 3);
+    assert!(
+        pending
+            .iter()
+            .any(|entry| entry.ends_with("/standalone-off"))
+    );
+
+    for item in &mut data.profiles.get_mut("big").unwrap().mods {
+        match item {
+            ModOrGroup::Individual(mc) => mc.enabled = false,
+            ModOrGroup::Group { enabled, .. } => *enabled = false,
+        }
+    }
+    assert!(
+        ProfileIssues::collect(&data, "big", &store)
+            .pending
+            .is_empty()
+    );
+}
+
+#[test]
 fn large_profile_6000_standalone_and_shared_group_entries() {
     // 6,000 standalone rows, four instances of the same 80-member group:
     // one disabled, one with 20 member overrides, two fully enabled.

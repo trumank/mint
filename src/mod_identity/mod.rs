@@ -282,7 +282,7 @@ impl ProfileIssues {
                         .entry(*file)
                         .or_default()
                         .push(location);
-                } else if spec.url.starts_with("https://mod.io/g/drg/m/") {
+                } else if enabled && spec.url.starts_with("https://mod.io/g/drg/m/") {
                     result.pending.push(format!("{location}: {}", spec.url));
                 }
                 // Preserve the separate standalone check for enabled entries. Within a
