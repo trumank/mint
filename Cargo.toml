@@ -94,8 +94,6 @@ flate2 = { version = "1.1.9", features = ["zlib-rs"] }
 snafu.workspace = true
 strum = { version = "0.27", features = ["derive"] }
 itertools.workspace = true
-mlua = { version = "0.12.3", features = ["lua54", "vendored"] }
-patternsleuth_scanner = { git = "https://github.com/trumank/patternsleuth", version = "0.1.0" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 ansi_term = "0.12.1"
