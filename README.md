@@ -42,18 +42,6 @@ Mintfixed lets you download, organize, and install mods independently of Deep Ro
 - Custom in-game mod menu; no `-disablemodding` launch option required.
 - Modernized interface, integrated help, and quick access to logs and diagnostics.
 
-## Technical documentation
-
-| Documentation | Description |
-| --- | --- |
-| [Portable profile bundles](docs/portable_profile_bundles.md) | Sharing profiles with local mod archives |
-| [Group PAK bundles](docs/group_pak_bundles.md) | Sharing groups with local mods |
-| [Build commands](docs/mintfixed_build_commands.md) | Building and packaging Mintfixed |
-| [Bundled presets](docs/preinstall.md) | Preconfigured profiles for custom builds |
-| [Mod replacement rules](docs/mod_replacements.md) | Configurable replacement and dependency rules |
-| [Crash context schema](docs/crash_context_schema_v2.md) | Installed mod mappings and crash context |
-| [Proton crash attribution](docs/proton-crash-attribution-local.md) | Experimental Linux/Proton integration |
-
 ## Help & support
 
 - **[PDRG Discord community](https://discord.gg/GMJGEpqwYE)** — get help with Mintfixed and modded DRG.
