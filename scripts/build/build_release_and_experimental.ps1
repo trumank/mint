@@ -98,7 +98,8 @@ try {
     }
     # Version sorting chooses mintfixed_1.10 before mintfixed_1.9. Ignore
     # historical upstream/legacy tags that aren't mintfixed release versions.
-    $tagCandidates = @(& git tag --list 'mintfixed_*' --sort=-version:refname)
+    # Sort prerelease suffixes before the corresponding stable version.
+    $tagCandidates = @(& git -c versionsort.suffix=- tag --list 'mintfixed_*' --sort=-version:refname)
     Assert-Success 'Tag lookup'
     $latestTag = $tagCandidates |
         Where-Object { $_ -match '^mintfixed_[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-[a-zA-Z0-9][a-zA-Z0-9.-]*)?$' } |
