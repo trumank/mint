@@ -71,6 +71,13 @@ impl LintCtxt {
         fsd_pak_path: Option<PathBuf>,
     ) -> Result<Self, LintError> {
         trace!("LintCtxt::init");
+        // Bitfix `.lua` scripts sit in the profile beside the mods but are not archives: opened as a
+        // pak they fail every version ("found magic of 0x20202020") and abort the whole lint run.
+        // Integration already sets them apart the same way.
+        let mods = mods
+            .into_iter()
+            .filter(|(spec, _)| !crate::bitfix::is_patch_spec(spec))
+            .collect();
         Ok(Self { mods, fsd_pak_path })
     }
 
@@ -335,4 +342,23 @@ pub fn run_lints(
     }
 
     Ok(lint_report)
+}
+
+#[cfg(test)]
+mod bitfix_script_tests {
+    use super::*;
+
+    #[test]
+    fn lint_ctxt_skips_bitfix_scripts() {
+        let mods: IndexSet<_> = [
+            ("https://example.invalid/fix.lua?x=1", "fix.lua"),
+            ("D:/mods/SomeMod.pak", "SomeMod.pak"),
+        ]
+        .into_iter()
+        .map(|(u, p)| (ModSpecification::new(u.into()), PathBuf::from(p)))
+        .collect();
+        let lcx = LintCtxt::init(mods, None).unwrap();
+        assert_eq!(lcx.mods.len(), 1);
+        assert_eq!(lcx.mods[0].0.url, "D:/mods/SomeMod.pak");
+    }
 }
