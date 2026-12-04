@@ -3,10 +3,14 @@ use crate::gui::*;
 
 impl App {
     pub(in crate::gui) fn frame_toolbar(&mut self, ctx: &egui::Context) {
-        let pending_installation = self
-            .install_state
-            .installation_tracker
-            .refresh(&self.state, ctx);
+        // The record is invalidated before installation starts. Do not treat
+        // that temporary state as pending changes or verify files being written.
+        // Once the job finishes or is cancelled, normal verification resumes.
+        let pending_installation = self.install_state.integrate_rid.is_none()
+            && self
+                .install_state
+                .installation_tracker
+                .refresh(&self.state, ctx);
         let installation_tooltip = self.install_state.installation_tracker.tooltip();
         let launch_dialog_id = egui::Id::new("mintfixed_pending_installation_launch");
         let mut confirm_launch = ctx
