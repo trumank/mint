@@ -8,7 +8,7 @@ if (( $# == 0 )); then
     echo 'bpcrash-proton: missing Steam %command%' >&2
     exit 2
 fi
-if [[ -e "$here/disabled" || ! -x "$here/bpcrash-watch" || ! -f "$here/bpcrash-triage.exe" ]]; then
+if [[ -e "$here/disabled" || ! -x "$here/bpcrash-watch" || ! -f "$here/bpcrash.exe" ]]; then
     exec "$@"
 fi
 # Preserve Steam's runtime/container command prefix. Only alter the Proton
@@ -33,7 +33,8 @@ export MINTFIXED_BPCRASH_SESSION=${session##*/}
 game_status=$?
 unset MINTFIXED_BPCRASH_SESSION
 if [[ -s "$session" ]]; then
-    timeout --kill-after=5s 120s "$here/bpcrash-watch" --triage-only "$session" "$here/bpcrash-triage.exe" "${runner[@]}" \
+    # Use the same release-pinned reporter as Windows and the one-shot injector.
+    timeout --kill-after=5s 120s "$here/bpcrash-watch" --triage-only "$session" "$here/bpcrash.exe" "${runner[@]}" \
         >> "$here/bpcrash-post-exit.log" 2>&1 || echo 'bpcrash-proton: post-exit triage failed; see bpcrash-post-exit.log' >&2
 fi
 exit "$game_status"

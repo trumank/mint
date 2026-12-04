@@ -181,7 +181,7 @@ verdict : not ours
     assert_eq!(
         parse_bitfix(SECTION),
         [
-            "• cap/1 wrote 1 of the 16 bytes at the crash address, and they were still there",
+            "• Patched crash bytes: cap/1 wrote 1 of the 16 bytes at the crash address, and they were still there",
             "the crash is on code a bitfix script rewrote (observed above)."
         ]
     );
@@ -222,5 +222,91 @@ reason  : crash
     refresh_attributions(&mut watched, |event| events.push(event));
     assert!(
         matches!(events.as_slice(), [CrashEvent::Bitfix(found, lines)] if found == &path && lines.len() == 2)
+    );
+}
+
+#[test]
+fn pak_compatibility_recovers_no_match_and_deduplicates_names() {
+    let report = format!(
+        "{ATTRIBUTION_MARKER}\nstatus : no_recognized_assets_or_missing_functions\n\
+         {PAK_COMPAT_MARKER}\nchild[1].mod[1] : EMM (integration_order 2)\n\
+         verdict : parent_package_not_installed\n"
+    );
+    assert_eq!(
+        parse_mod_attribution(&report),
+        ModAttribution::Candidates(vec!["EMM".into()])
+    );
+    let report = format!(
+        "{ATTRIBUTION}\n{PAK_COMPAT_MARKER}\n\
+         stale_copy[1].mod[1] : Other (integration_order 3)\n\
+         stale_copy[1].relation : not_named_by_target_class\n\
+         stale_copy[2].mod[1] : Custom Difficulty (integration_order 1)\n\
+         stale_copy[2].relation : target_class\nverdict : stale_copy\n"
+    );
+    assert_eq!(
+        parse_mod_attribution(&report),
+        ModAttribution::Candidates(vec![
+            "Custom Difficulty".into(),
+            "Enemy Variety: Expanded".into(),
+            "Other".into(),
+        ])
+    );
+}
+
+#[test]
+fn pak_compatibility_requires_valid_context_and_completed_verdict() {
+    let evidence = format!(
+        "{PAK_COMPAT_MARKER}\nchild[1].mod[1] : Old (integration_order 1)\n\
+         verdict : parent_package_not_installed\n"
+    );
+    assert_eq!(parse_mod_attribution(&evidence), ModAttribution::Pending);
+    assert_eq!(
+        parse_mod_attribution(&format!(
+            "{ATTRIBUTION_MARKER}\nstatus : stale_context\n{evidence}"
+        )),
+        ModAttribution::Unavailable
+    );
+    let report = format!(
+        "{ATTRIBUTION_MARKER}\nstatus : no_recognized_assets_or_missing_functions\n\
+         {PAK_COMPAT_MARKER}\nchild[1].mod[1] : Incomplete (integration_order 1)\n"
+    );
+    assert_eq!(parse_mod_attribution(&report), ModAttribution::NoMatch);
+}
+
+#[test]
+fn unrelated_sections_do_not_hide_later_compatibility_or_inject_candidates() {
+    let report = format!(
+        "{ATTRIBUTION_MARKER}\nstatus : no_recognized_assets_or_missing_functions\n\
+         --- unrelated ---\nchild[1].mod[1] : Fake (integration_order 1)\n\
+         {PAK_COMPAT_MARKER}\nchild[1].mod[1] : Child (integration_order 2)\n\
+         parent[1].mod[1] : Parent (integration_order 3)\n\
+         verdict : parent_package_present\n\
+         {BITFIX_MARKER}\nobserved: script/1 wrote bytes\n"
+    );
+    assert_eq!(
+        parse_mod_attribution(&report),
+        ModAttribution::Candidates(vec!["Child".into(), "Parent".into()])
+    );
+    assert_eq!(
+        parse_bitfix(&report),
+        ["• Patched crash bytes: script/1 wrote bytes"]
+    );
+}
+
+#[test]
+fn bitfix_evidence_categories_remain_distinct() {
+    let report = format!(
+        "{BITFIX_MARKER}\nobserved: a/1\nchanged : b/1\nnear : c/1\nframe : d/1\n\
+         verdict : candidates, not causes\n--- other ---\nobserved: fake\n"
+    );
+    assert_eq!(
+        parse_bitfix(&report),
+        [
+            "• Patched crash bytes: a/1",
+            "• Bytes changed since patch: b/1",
+            "• Nearby patch (candidate): c/1",
+            "• Near raw stack address (candidate): d/1",
+            "candidates, not causes",
+        ]
     );
 }

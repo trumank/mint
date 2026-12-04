@@ -14,6 +14,7 @@ const SEEN_FILE: &str = "bpcrash-last-acknowledged.txt";
 const ATTRIBUTION_MARKER: &str = "--- mintfixed mod attribution (bpcrash.exe) ---";
 const BITFIX_MARKER: &str = "--- bitfix patches (written by bpcrash.exe from bitfix.txt) ---";
 const BLUEPRINT_MARKER: &str = "--- blueprint function compatibility (mintfixed) ---";
+const PAK_COMPAT_MARKER: &str = "--- blueprint compatibility (bpcrash.exe, from the paks) ---";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ModAttribution {
@@ -82,11 +83,12 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
     {
         return None;
     }
+    let (attribution, bitfix) = read_attributions(&path);
     Some(RecentCrash {
         timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
         name,
-        attribution: read_mod_attribution(&path),
-        bitfix: read_bitfix(&path),
+        attribution,
+        bitfix,
         path,
         seen_file: seen_file.to_path_buf(),
         detail: (!detail.is_empty()).then_some(detail),
@@ -94,9 +96,9 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
     })
 }
 
-fn read_mod_attribution(path: &Path) -> ModAttribution {
+fn read_attributions(path: &Path) -> (ModAttribution, Vec<String>) {
     let Ok(file) = std::fs::File::open(path) else {
-        return ModAttribution::Pending;
+        return (ModAttribution::Pending, Vec::new());
     };
     let mut bytes = Vec::new();
     if file
@@ -104,60 +106,100 @@ fn read_mod_attribution(path: &Path) -> ModAttribution {
         .read_to_end(&mut bytes)
         .is_err()
     {
-        return ModAttribution::Pending;
+        return (ModAttribution::Pending, Vec::new());
     }
     if bytes.len() as u64 > MAX_ATTRIBUTION_READ {
-        return ModAttribution::Unavailable;
+        return (ModAttribution::Unavailable, Vec::new());
     }
-    parse_mod_attribution(&String::from_utf8_lossy(&bytes))
+    let body = String::from_utf8_lossy(&bytes);
+    (parse_mod_attribution(&body), parse_bitfix(&body))
 }
 
+#[cfg(test)]
+fn read_mod_attribution(path: &Path) -> ModAttribution {
+    read_attributions(path).0
+}
+
+#[cfg(test)]
 fn read_bitfix(path: &Path) -> Vec<String> {
-    let mut bytes = Vec::new();
-    let read = std::fs::File::open(path)
-        .and_then(|file| file.take(MAX_ATTRIBUTION_READ).read_to_end(&mut bytes));
-    match read {
-        Ok(_) => parse_bitfix(&String::from_utf8_lossy(&bytes)),
-        Err(_) => Vec::new(),
-    }
+    read_attributions(path).1
 }
 
-/// What BP-Crash-Reporter says about Bitfix patches at this crash, one line per finding with its
-/// verdict last. The reporter works it out after the game exits, from Bitfix's own log of the
-/// crashed session; nothing is analysed here.
+/// Only read the reporter's own section, and retain the evidence category.
+/// The reporter analyses the crashed session; Mintfixed only presents its findings.
 fn parse_bitfix(body: &str) -> Vec<String> {
     body.lines()
         .skip_while(|line| line.trim() != BITFIX_MARKER)
         .skip(1)
-        .take_while(|line| !line.starts_with("---"))
+        .take_while(|line| !line.trim_start().starts_with("---"))
         .filter_map(|line| line.split_once(':'))
-        .filter_map(|(key, value)| match key.trim() {
-            "observed" | "changed" | "near" | "frame" => Some(format!("• {}", value.trim())),
-            "verdict" => Some(value.trim().to_owned()),
-            _ => None,
+        .filter_map(|(key, value)| {
+            let value = value.trim();
+            if value.is_empty() {
+                return None;
+            }
+            match key.trim() {
+                "observed" => Some(format!("• Patched crash bytes: {value}")),
+                "changed" => Some(format!("• Bytes changed since patch: {value}")),
+                "near" => Some(format!("• Nearby patch (candidate): {value}")),
+                "frame" => Some(format!("• Near raw stack address (candidate): {value}")),
+                "verdict" => Some(value.to_owned()),
+                _ => None,
+            }
         })
         .collect()
 }
 
-// BP-Crash-Reporter 1.3.0 appends this section after the game exits.
-// Only trust its structured attribution fields, never arbitrary stack text.
+fn indexed_key(key: &str, prefix: &str, suffix: &str) -> Option<usize> {
+    key.strip_prefix(prefix)?
+        .strip_suffix(suffix)?
+        .parse::<usize>()
+        .ok()
+        .filter(|index| *index > 0)
+}
+
+// The 1.5+ PAK analysis emits names as "name (integration_order N)".
+// Strip only a valid numeric suffix so names can be deduplicated against 1.3+ evidence.
+fn compatibility_mod_name(value: &str) -> Option<&str> {
+    let (name, order) = value.rsplit_once(" (integration_order ")?;
+    order.strip_suffix(')')?.parse::<u64>().ok()?;
+    let name = name.trim();
+    (!name.is_empty()).then_some(name)
+}
+
+// Parse all recognized report sections, not only the first attribution block.
+// Never trust arbitrary stack text or an explicitly stale/invalid context.
 fn parse_mod_attribution(body: &str) -> ModAttribution {
-    let mut lines = body.lines();
-    if !lines.any(|line| line.trim() == ATTRIBUTION_MARKER) {
-        return ModAttribution::Pending;
+    use std::collections::BTreeMap;
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Section {
+        Other,
+        Attribution,
+        Blueprint,
+        PakCompatibility,
     }
-    let mut ranked = std::collections::BTreeMap::new();
-    let mut blueprint = std::collections::BTreeMap::new();
+
+    let mut section = Section::Other;
+    let mut status = None;
     let mut snapshot_matches = false;
-    let mut in_blueprint = false;
-    for line in lines {
-        let line = line.trim();
-        if line == BLUEPRINT_MARKER {
-            in_blueprint = true;
-            continue;
-        }
+    let mut ranked = BTreeMap::new();
+    let mut blueprint = BTreeMap::new();
+    let mut stale = BTreeMap::new();
+    let mut relations = BTreeMap::new();
+    let mut children = BTreeMap::new();
+    let mut parents = BTreeMap::new();
+    let mut stale_verdict = false;
+    let mut parent_verdict = None;
+    for line in body.lines().map(str::trim) {
         if line.starts_with("---") {
-            break;
+            section = match line {
+                ATTRIBUTION_MARKER => Section::Attribution,
+                BLUEPRINT_MARKER => Section::Blueprint,
+                PAK_COMPAT_MARKER => Section::PakCompatibility,
+                _ => Section::Other,
+            };
+            continue;
         }
         let Some((key, value)) = line.split_once(':') else {
             continue;
@@ -166,48 +208,97 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
         if value.is_empty() {
             continue;
         }
-        if !in_blueprint {
-            match key {
-                "status" => {
-                    return if value == "no_recognized_assets_or_missing_functions" {
-                        ModAttribution::NoMatch
-                    } else {
-                        ModAttribution::Unavailable
-                    };
-                }
+        match section {
+            Section::Attribution => match key {
+                "status" => status = Some(value),
                 "result.snapshot_crash_match" => {
                     snapshot_matches = value == "installed_pak_size_and_mtime_match";
                 }
                 _ => {
-                    if let Some(index) = key
-                        .strip_prefix("rank[")
-                        .and_then(|key| key.strip_suffix("].mod"))
-                        .and_then(|index| index.parse::<usize>().ok())
-                        .filter(|index| (1..=3).contains(index))
-                    {
-                        ranked.insert(index, value.to_owned());
+                    if let Some(index) = indexed_key(key, "rank[", "].mod") {
+                        ranked.insert(index, value);
+                    }
+                }
+            },
+            Section::Blueprint => {
+                if let Some(index) = indexed_key(key, "mod_evidence[", "].name") {
+                    blueprint.insert(index, value);
+                }
+            }
+            Section::PakCompatibility => {
+                if key == "verdict" {
+                    match value {
+                        "stale_copy" | "probable_stale_copy" => stale_verdict = true,
+                        "parent_package_not_installed" => parent_verdict = Some(false),
+                        "parent_package_present" => parent_verdict = Some(true),
+                        _ => {}
+                    }
+                } else if let Some(index) = indexed_key(key, "stale_copy[", "].relation") {
+                    relations.insert(index, value);
+                } else if let Some((package, mod_index)) = key.split_once(".mod[")
+                    && let Some(index) = indexed_key(mod_index, "", "]")
+                    && let Some(name) = compatibility_mod_name(value)
+                {
+                    if let Some(package_index) = indexed_key(package, "stale_copy[", "]") {
+                        stale.insert((package_index, index), name);
+                    } else if let Some(package_index) = indexed_key(package, "child[", "]") {
+                        children.insert((package_index, index), name);
+                    } else if let Some(package_index) = indexed_key(package, "parent[", "]") {
+                        parents.insert((package_index, index), name);
                     }
                 }
             }
-        } else if let Some(index) = key
-            .strip_prefix("mod_evidence[")
-            .and_then(|key| key.strip_suffix("].name"))
-            .and_then(|index| index.parse::<usize>().ok())
-            .filter(|index| *index > 0)
-        {
-            blueprint.insert(index, value.to_owned());
+            Section::Other => {}
         }
     }
-    if !snapshot_matches {
+
+    // In the no-assets case, the reporter has already validated the context but
+    // does not emit the snapshot match field. The independent PAK analysis can
+    // still provide mod names. All other failure statuses remain unavailable.
+    let no_assets = status == Some("no_recognized_assets_or_missing_functions");
+    if status.is_some() && !no_assets {
+        return ModAttribution::Unavailable;
+    }
+    if !snapshot_matches && !no_assets {
         return ModAttribution::Pending;
     }
+
     let mut names = Vec::new();
-    for name in ranked.into_values().chain(blueprint.into_values()) {
-        if !names.contains(&name) {
-            names.push(name);
+    let mut add = |name: &str| {
+        if names.len() < 3 && !names.iter().any(|existing| existing == name) {
+            names.push(name.to_owned());
         }
-        if names.len() == 3 {
-            break;
+    };
+    // Prefer compatibility evidence tied to the failing class over broad overlap.
+    if stale_verdict {
+        for (&(package, _), &name) in &stale {
+            if matches!(
+                relations.get(&package).copied(),
+                Some("target_class" | "named_by_target_class")
+            ) {
+                add(name);
+            }
+        }
+    }
+    if parent_verdict.is_some() {
+        for &name in children.values() {
+            add(name);
+        }
+    }
+    if snapshot_matches {
+        for name in ranked.into_values().chain(blueprint.into_values()) {
+            add(name);
+        }
+    }
+    if stale_verdict {
+        for name in stale.into_values() {
+            add(name);
+        }
+    }
+    // A present parent is a possible version mismatch, not proof it caused the crash.
+    if parent_verdict == Some(true) {
+        for name in parents.into_values() {
+            add(name);
         }
     }
     if names.is_empty() {
@@ -277,7 +368,7 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                 ui.add(egui::Label::new(detail.as_str()).wrap());
             }
             ui.separator();
-            ui.label(egui::RichText::new("Possible culprit mods").strong());
+            ui.label(egui::RichText::new("Possible culprit PAK mods").strong());
             match &crash.attribution {
                 ModAttribution::Candidates(names) => {
                     for name in names {
@@ -289,18 +380,19 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                     ui.weak("Attribution not available yet (analysis runs after game exit).");
                 }
                 ModAttribution::Unavailable => {
-                    ui.weak("Mod attribution unavailable for this report.");
+                    ui.weak("PAK mod attribution unavailable for this report.");
                 }
                 ModAttribution::NoMatch => {
-                    ui.weak("No matching mod identified.");
+                    ui.weak("No matching PAK mod identified.");
                 }
             }
             if !crash.bitfix.is_empty() {
                 ui.separator();
-                ui.label(egui::RichText::new("Bitfix patches").strong());
+                ui.label(egui::RichText::new("Bitfix patch evidence").strong());
                 for line in &crash.bitfix {
                     ui.add(egui::Label::new(line.as_str()).wrap());
                 }
+                ui.weak("Patch evidence is not a confirmed cause.");
             }
             ui.separator();
             ui.label("Crash report:");
@@ -384,12 +476,11 @@ fn refresh_attributions(
         };
         if *stamp != Some(current) {
             *stamp = Some(current);
-            let attribution = read_mod_attribution(&crash.path);
+            let (attribution, bitfix) = read_attributions(&crash.path);
             if crash.attribution != attribution {
                 crash.attribution = attribution.clone();
                 send(CrashEvent::Attribution(crash.path.clone(), attribution));
             }
-            let bitfix = read_bitfix(&crash.path);
             if crash.bitfix != bitfix {
                 crash.bitfix = bitfix.clone();
                 send(CrashEvent::Bitfix(crash.path.clone(), bitfix));
@@ -640,11 +731,12 @@ fn find_new_report(
                     .map(|(_, value)| value.trim().to_owned())
             })
             .filter(|value| !value.is_empty());
+        let (attribution, bitfix) = read_attributions(&path);
         let report = RecentCrash {
             timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
             name,
-            attribution: read_mod_attribution(&path),
-            bitfix: read_bitfix(&path),
+            attribution,
+            bitfix,
             path,
             seen_file: seen_file.to_path_buf(),
             detail,
