@@ -11,24 +11,25 @@ fn err(msg: String) -> IntegrationError {
     IntegrationError::GenericError { msg }
 }
 
-/// Synchronize an explicitly enabled Bitfix installation.
+/// Synchronize an explicitly enabled Bitfix installation. Returns whether mint's proxy is left
+/// active (some patch, managed or hand-installed, will run), which tags the lobby as modded.
 pub fn sync(
     installation: &DRGInstallation,
     patches: &[(&str, &Path)],
-) -> Result<(), IntegrationError> {
+) -> Result<bool, IntegrationError> {
     sync_impl(installation, patches, true)
 }
 
 /// Disable Bitfix and remove only Mintfixed-managed scripts, retaining manual scripts and the DLL.
 pub fn disable(installation: &DRGInstallation) -> Result<(), IntegrationError> {
-    sync_impl(installation, &[], false)
+    sync_impl(installation, &[], false).map(|_| ())
 }
 
 fn sync_impl(
     installation: &DRGInstallation,
     patches: &[(&str, &Path)],
     enabled: bool,
-) -> Result<(), IntegrationError> {
+) -> Result<bool, IntegrationError> {
     let bin = installation.binaries_directory();
     let dir = bin.join(PATCH_DIR);
     let manifest = dir.join(MANIFEST);
@@ -89,14 +90,15 @@ fn sync_impl(
 
     if patches.is_empty() {
         remove_if_exists(&manifest)?;
-        if enabled && steam && has_lua_patches(&dir)? {
+        let active = enabled && steam && has_lua_patches(&dir)?;
+        if active {
             // The user opted in: restore the DLL even for exclusively manual scripts.
             activate(&bin)?;
         } else {
             deactivate(&bin)?;
         }
         std::fs::remove_dir(&dir).ok(); // Empty directories only.
-        return Ok(());
+        return Ok(active);
     }
 
     fs::create_dir_all(&dir)?;
@@ -109,5 +111,5 @@ fn sync_impl(
 
     activate(&bin)?;
     info!("bitfix: {} patch(es) installed", installed.len());
-    Ok(())
+    Ok(true)
 }

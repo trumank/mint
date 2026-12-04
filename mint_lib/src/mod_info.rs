@@ -195,6 +195,11 @@ pub struct Meta {
     pub version: String,
     pub mods: Vec<MetaMod>,
     pub config: MetaConfig,
+    /// Integration left mint's bitfix proxy active, so bitfix patches the game exe at startup.
+    /// Last field on purpose: postcard is positional, and a hook that predates it stops reading
+    /// before this byte. A meta that predates it lacks the byte; the hook decodes that as false.
+    #[serde(default)]
+    pub bitfix: bool,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MetaConfig {
@@ -216,6 +221,18 @@ pub struct MetaMod {
     pub required: bool,
 }
 impl Meta {
+    /// Whether the hook prefixes the host's server-list name with `[MODDED] `. A lobby running
+    /// only mod.io Verified mods is vanilla-safe, so it is left untagged. Any Approved or Sandbox
+    /// mod, any mod not from mod.io (integration records those as Sandbox), or bitfix
+    /// patching the exe tags it.
+    pub fn needs_modded_tag(&self) -> bool {
+        self.bitfix
+            || self
+                .mods
+                .iter()
+                .any(|m| m.approval != ApprovalStatus::Verified)
+    }
+
     pub fn to_server_list_string(&self) -> String {
         use itertools::Itertools;
 
@@ -239,6 +256,73 @@ impl Meta {
                     }),
             )
             .join(";")
+    }
+}
+
+#[cfg(test)]
+mod modded_tag_tests {
+    use super::{ApprovalStatus, Meta, MetaConfig, MetaMod};
+
+    fn meta(mods: &[(&str, ApprovalStatus)], bitfix: bool) -> Meta {
+        Meta {
+            version: "test".into(),
+            mods: mods
+                .iter()
+                .map(|&(url, approval)| MetaMod {
+                    name: url.into(),
+                    version: String::new(),
+                    url: url.into(),
+                    author: String::new(),
+                    approval,
+                    required: false,
+                })
+                .collect(),
+            config: MetaConfig {
+                bundled_crash_reporter: false,
+                bitfix_enabled: false,
+            },
+            bitfix,
+        }
+    }
+
+    const VERIFIED_A: (&str, ApprovalStatus) =
+        ("https://mod.io/g/drg/m/a#1/2", ApprovalStatus::Verified);
+    const VERIFIED_B: (&str, ApprovalStatus) =
+        ("https://mod.io/g/drg/m/b#3/4", ApprovalStatus::Verified);
+
+    #[test]
+    fn only_verified_mods_are_untagged() {
+        assert!(!meta(&[VERIFIED_A, VERIFIED_B], false).needs_modded_tag());
+    }
+
+    #[test]
+    fn no_mods_and_no_bitfix_are_untagged() {
+        assert!(!meta(&[], false).needs_modded_tag());
+    }
+
+    #[test]
+    fn an_approved_mod_is_tagged() {
+        let approved = ("https://mod.io/g/drg/m/c#5/6", ApprovalStatus::Approved);
+        assert!(meta(&[VERIFIED_A, approved], false).needs_modded_tag());
+    }
+
+    #[test]
+    fn a_sandbox_mod_is_tagged() {
+        let sandbox = ("https://mod.io/g/drg/m/d#7/8", ApprovalStatus::Sandbox);
+        assert!(meta(&[VERIFIED_A, sandbox], false).needs_modded_tag());
+    }
+
+    #[test]
+    fn a_local_pak_is_tagged() {
+        // Integration has no mod.io tags for a file or http mod and records it as Sandbox.
+        let local = ("MyLocalMod.pak", ApprovalStatus::Sandbox);
+        assert!(meta(&[VERIFIED_A, local], false).needs_modded_tag());
+    }
+
+    #[test]
+    fn bitfix_tags_even_verified_only() {
+        assert!(meta(&[VERIFIED_A, VERIFIED_B], true).needs_modded_tag());
+        assert!(meta(&[], true).needs_modded_tag());
     }
 }
 
