@@ -3,6 +3,7 @@
 pub(crate) struct InstallReport {
     pub installed: usize,
     pub skipped: Vec<SkippedMod>,
+    pub diagnostics_errors: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -29,6 +30,11 @@ impl InstallReport {
 
     pub fn details(&self) -> String {
         let mut lines = vec![self.summary()];
+        lines.extend(
+            self.diagnostics_errors
+                .iter()
+                .map(|e| format!("Installation component: {e}")),
+        );
         for entry in &self.skipped {
             lines.push(format!(
                 "Skipped {:?} at {}: {}.",

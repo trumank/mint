@@ -3,6 +3,16 @@ use crate::gui::*;
 
 impl App {
     pub(in crate::gui) fn frame_toolbar(&mut self, ctx: &egui::Context) {
+        let pending_installation = self
+            .install_state
+            .installation_tracker
+            .refresh(&self.state, ctx);
+        let installation_tooltip = self.install_state.installation_tracker.tooltip();
+        let launch_dialog_id = egui::Id::new("mintfixed_pending_installation_launch");
+        let mut confirm_launch = ctx
+            .data(|data| data.get_temp::<bool>(launch_dialog_id))
+            .unwrap_or(false);
+        let mut launch_requested = false;
         egui::TopBottomPanel::bottom("bottom_panel").show(ctx, |ui| {
             if self.consolidation.is_some() {
                 ui.disable();
@@ -27,27 +37,11 @@ impl App {
                             })
                             .clicked()
                         {
-                            let result = if let Some(args) = &self.args {
-                                match args.split_first() {
-                                    Some((program, command_args)) => std::process::Command::new(program)
-                                        .args(command_args)
-                                        .spawn()
-                                        .map(|_| ())
-                                        .map_err(|err| err.to_string()),
-                                    None => Err("No launch command was provided".to_owned()),
-                                }
+                            if pending_installation {
+                                confirm_launch = true;
                             } else {
-                                opener::open("steam://rungameid/548430")
-                                    .map_err(|err| err.to_string())
-                            };
-                            self.status_state.last_action = Some(match result {
-                                Ok(()) => LastAction::info(if self.args.is_some() {
-                                    "Requested DRG launch using custom command".into()
-                                } else {
-                                    "Requested DRG launch through Steam".into()
-                                }),
-                                Err(err) => LastAction::failure(format!("Failed to launch DRG: {err}")),
-                            });
+                                launch_requested = true;
+                            }
                         }
                     },
                 );
@@ -67,9 +61,34 @@ impl App {
                         && self.state.config.drg_pak_path.is_some(),
                     |ui| {
                         ui.add_enabled_ui(self.state.config.drg_pak_path.is_some(), |ui| {
-                            let mut button = ui
-                                .add(crate::gui::mint_text_button("Install mods"))
-                                .on_hover_text("Install all enabled mods in the active profile");
+                            let install_button = if pending_installation {
+                                crate::gui::mint_text_button(
+                                    RichText::new("Install mods").color(ui.visuals().warn_fg_color),
+                                )
+                                .stroke(egui::Stroke::new(1.0, ui.visuals().warn_fg_color))
+                            } else {
+                                crate::gui::mint_text_button("Install mods")
+                            };
+                            let mut button = ui.add(install_button).on_hover_text(
+                                if pending_installation {
+                                    installation_tooltip.as_str()
+                                } else {
+                                    "Install all enabled mods in the active profile"
+                                },
+                            );
+                            // This toolbar is right-to-left, so the next widget sits
+                            // immediately to the left of Install mods.
+                            if pending_installation && self.install_state.integrate_rid.is_none() {
+                                ui.add(
+                                    egui::Image::new(egui::include_image!(
+                                        "../../../assets/icons/warning.svg"
+                                    ))
+                                    .fit_to_exact_size(egui::vec2(14.0, 14.0))
+                                    .tint(ui.visuals().warn_fg_color)
+                                    .sense(egui::Sense::hover()),
+                                )
+                                .on_hover_text(installation_tooltip.as_str());
+                            }
                             if self.state.config.drg_pak_path.is_none() {
                                 button = button.on_disabled_hover_text(
                                     "DRG install not found. Configure it in the settings menu.",
@@ -84,23 +103,21 @@ impl App {
                                     return;
                                 }
                                 let data = &self.state.mod_data;
-                                let mods = data.ordered_install_entries(&data.active_profile);
-
+                                let mods = match data.try_ordered_install_entries(&data.active_profile) {
+                                    Ok(mods) => mods,
+                                    Err(error) => {
+                                        self.status_state.last_action = Some(LastAction::failure(error.to_string()));
+                                        return;
+                                    }
+                                };
                                 self.status_state.last_action = None;
                                 self.install_state.cache_install_rid = None;
                                 self.install_state.cache_install_notice = None;
                                 self.install_state.cache_install_details = None;
                                 self.install_state.cache_install_locations.clear();
                                 self.install_state.install_phase = message::InstallPhase::Resolving;
-                                self.install_state.integrate_rid = Some(message::Integrate::send(
-                                    &mut self.request_counter,
-                                    self.state.store.clone(),
-                                    mods,
-                                    self.state.config.drg_pak_path.as_ref().unwrap().clone(),
-                                    self.state.config.deref().into(),
-                                    self.tx.clone(),
-                                    ctx.clone(),
-                                ));
+                                let fsd_pak = self.state.config.drg_pak_path.as_ref().unwrap().clone();
+                                self.start_integrate_job(ctx, mods, fsd_pak);
                                 self.status_state.problematic_mod_id = None;
                             }
                         });
@@ -136,6 +153,7 @@ impl App {
                                         },
                                     );
 
+                                    self.install_state.installation_tracker.invalidate(&self.state);
                                     debug!("uninstalling mods: pak_path = {}", pak_path.display());
                                     self.status_state.last_action = Some(match uninstall(pak_path, mods) {
                                         Ok(()) => LastAction::success(
@@ -185,7 +203,12 @@ impl App {
                 );
                 self.show_pak_fix_download_progress(ui);
                 if self.install_state.integrate_rid.is_some() {
-                    if ui.add(crate::gui::mint_text_button("Cancel")).clicked() {
+                    let cancellable = self.install_state.install_gate.cancellable();
+                    if ui.add_enabled(cancellable, crate::gui::mint_text_button("Cancel"))
+                        .on_disabled_hover_text("Installation is writing game files; wait for it to finish")
+                        .clicked()
+                        && self.install_state.install_gate.cancel()
+                    {
                         self.install_state.integrate_rid.take().unwrap().handle.abort();
                         self.install_state.install_phase = message::InstallPhase::Resolving;
                         if self.install_state.cache_install_rid.take().is_some() {
@@ -331,6 +354,73 @@ impl App {
                 }
             });
             });
+        });
+
+        // Show only on an explicit launch request; never interrupt normal edits.
+        if confirm_launch {
+            let can_launch = self.consolidation.is_none()
+                && !self.pak_fix_downloading()
+                && self.install_state.integrate_rid.is_none()
+                && self.install_state.update_rid.is_none()
+                && self.lint_state.lint_rid.is_none()
+                && self.update_state.self_update_rid.is_none()
+                && self.state.config.drg_pak_path.is_some();
+            let modal = egui::Modal::new(launch_dialog_id).show(ctx, |ui| {
+                ui.set_max_width(300.0);
+                ui.heading(
+                    RichText::new("Installation required").color(ui.visuals().warn_fg_color),
+                );
+                ui.label("Install mods to apply pending changes.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    let cancel = ui.add(mint_text_button("Cancel")).clicked();
+                    let start = ui
+                        .add_enabled(can_launch, mint_text_button("Start anyway"))
+                        .clicked();
+                    (cancel, start)
+                })
+                .inner
+            });
+            let (cancel, start) = modal.inner;
+            if cancel || start || modal.should_close() {
+                confirm_launch = false;
+            }
+            if start {
+                launch_requested = true;
+            }
+        }
+        ctx.data_mut(|data| {
+            if confirm_launch {
+                data.insert_temp(launch_dialog_id, true);
+            } else {
+                data.remove::<bool>(launch_dialog_id);
+            }
+        });
+        if launch_requested {
+            self.launch_drg();
+        }
+    }
+
+    fn launch_drg(&mut self) {
+        let result = if let Some(args) = &self.args {
+            match args.split_first() {
+                Some((program, command_args)) => std::process::Command::new(program)
+                    .args(command_args)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|err| err.to_string()),
+                None => Err("No launch command was provided".to_owned()),
+            }
+        } else {
+            opener::open("steam://rungameid/548430").map_err(|err| err.to_string())
+        };
+        self.status_state.last_action = Some(match result {
+            Ok(()) => LastAction::info(if self.args.is_some() {
+                "Requested DRG launch using custom command".into()
+            } else {
+                "Requested DRG launch through Steam".into()
+            }),
+            Err(err) => LastAction::failure(format!("Failed to launch DRG: {err}")),
         });
     }
 }

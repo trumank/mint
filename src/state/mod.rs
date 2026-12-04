@@ -4,6 +4,7 @@
 pub mod compatibility;
 pub mod config;
 mod groups;
+pub(crate) mod installation_state;
 pub(crate) use groups::attach_group;
 pub(crate) mod local_consolidation;
 pub(crate) mod local_files;

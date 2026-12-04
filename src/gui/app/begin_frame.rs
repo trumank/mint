@@ -119,16 +119,15 @@ impl App {
                         continue;
                     }
                     let data = &self.state.mod_data;
-                    let mods = data.ordered_install_entries(&data.active_profile);
-                    self.install_state.integrate_rid = Some(message::Integrate::send(
-                        &mut self.request_counter,
-                        self.state.store.clone(),
-                        mods,
-                        fsd_pak,
-                        self.state.config.deref().into(),
-                        self.tx.clone(),
-                        ctx.clone(),
-                    ));
+                    let mods = match data.try_ordered_install_entries(&data.active_profile) {
+                        Ok(mods) => mods,
+                        Err(error) => {
+                            self.status_state.last_action =
+                                Some(LastAction::failure(error.to_string()));
+                            continue;
+                        }
+                    };
+                    self.start_integrate_job(ctx, mods, fsd_pak);
                     // Retain the cache result before the installation clears the status.
                     // It may contain warnings about unavailable mod.io mods.
                     self.install_state.cache_install_notice =

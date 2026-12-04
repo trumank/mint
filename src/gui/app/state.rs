@@ -34,6 +34,8 @@ pub(in crate::gui) struct LintUiState {
 }
 
 pub(in crate::gui) struct InstallUiState {
+    pub(in crate::gui) installation_tracker: crate::state::installation_state::Tracker,
+    pub(in crate::gui) install_gate: std::sync::Arc<crate::state::installation_state::InstallGate>,
     pub(in crate::gui) pak_fix_download:
         Option<MessageHandle<crate::gui::dialogs::pak_fix_recommendations::DownloadJob>>,
     pub(in crate::gui) pak_fix_scan: Option<MessageHandle<()>>,
@@ -55,6 +57,8 @@ pub(in crate::gui) struct InstallUiState {
 impl Default for InstallUiState {
     fn default() -> Self {
         Self {
+            installation_tracker: Default::default(),
+            install_gate: Default::default(),
             integrate_rid: None,
             pak_fix_download: None,
             pak_fix_scan: None,

@@ -46,6 +46,13 @@ pub(crate) fn version() -> &'static str {
     VERSION
 }
 
+#[cfg(feature = "hook")]
+pub(crate) fn installation_marker(bin_dir: &Path) -> std::path::PathBuf {
+    bin_dir
+        .join("mintfixed-bpcrash")
+        .join(format!("bpcrash-{VERSION}.installed"))
+}
+
 pub(crate) fn install(
     bin_dir: &Path,
     installation_type: &DRGInstallationType,

@@ -7,6 +7,7 @@ use crate::integrate::IntegrationError;
 use crate::providers::{
     FetchProgress, ModInfo, ModResolution, ModSpecification, ModStore, ProviderError,
 };
+use crate::state::installation_state::{Fingerprint, Record};
 use mint_lib::mod_info::MetaConfig;
 use std::{
     collections::{HashMap, HashSet},
@@ -19,10 +20,11 @@ use tracing::{error, warn};
 #[derive(Debug)]
 pub struct Integrate {
     rid: RequestID,
-    result: Result<crate::installation::report::InstallReport, IntegrationError>,
+    result: Result<(crate::installation::report::InstallReport, Option<Record>), IntegrationError>,
 }
 
 impl Integrate {
+    #[allow(clippy::too_many_arguments)]
     pub fn send(
         rc: &mut RequestCounter,
         store: Arc<ModStore>,
@@ -31,6 +33,7 @@ impl Integrate {
         config: MetaConfig,
         tx: Sender<Message>,
         ctx: egui::Context,
+        gate: Arc<crate::state::installation_state::InstallGate>,
     ) -> MessageHandle<HashMap<ModSpecification, SpecFetchProgress>> {
         let rid = rc.next();
         MessageHandle {
@@ -44,6 +47,7 @@ impl Integrate {
                     config,
                     rid,
                     tx.clone(),
+                    gate,
                 )
                 .await;
                 tx.send(Message::Integrate(Integrate { rid, result: res }))
@@ -58,8 +62,19 @@ impl Integrate {
     pub(super) fn receive(self, app: &mut App) {
         if Some(self.rid) == app.install_state.integrate_rid.as_ref().map(|r| r.rid) {
             match self.result {
-                Ok(report) => {
-                    let mut action = LastAction::success(report.summary());
+                Ok((report, record)) => {
+                    let complete = app
+                        .install_state
+                        .installation_tracker
+                        .set_record(&app.state, record);
+                    let mut action = if complete {
+                        LastAction::success(report.summary())
+                    } else {
+                        LastAction::warning(format!(
+                            "{} Installation verification incomplete; retry Install mods.",
+                            report.summary()
+                        ))
+                    };
                     action.details = Some(report.details());
                     app.status_state.last_action = Some(action);
                 }
@@ -108,6 +123,7 @@ impl FetchModProgress {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn integrate_async(
     store: Arc<ModStore>,
     ctx: egui::Context,
@@ -116,13 +132,14 @@ async fn integrate_async(
     config: MetaConfig,
     rid: RequestID,
     message_tx: Sender<Message>,
-) -> Result<crate::installation::report::InstallReport, IntegrationError> {
+    gate: Arc<crate::state::installation_state::InstallGate>,
+) -> Result<(crate::installation::report::InstallReport, Option<Record>), IntegrationError> {
     let mut entries = entries;
     if !config.bitfix_enabled {
         entries.retain(|entry| !crate::bitfix::is_patch_spec(&entry.spec));
     }
     let mut refreshed = HashSet::new();
-    let (selection, paths) = loop {
+    let (selection, paths, resolved) = loop {
         match prepare_installation(&store, ctx.clone(), &entries, rid, message_tx.clone()).await {
             Ok(prepared) => break prepared,
             Err(error) => {
@@ -140,6 +157,12 @@ async fn integrate_async(
             }
         }
     };
+    // Commit the non-cancellable phase before spawning the blocking writer.
+    if !gate.begin_writes() {
+        return Err(IntegrationError::GenericError {
+            msg: "Installation cancelled before writing game files".into(),
+        });
+    }
     message_tx
         .send(Message::InstallPhase {
             rid,
@@ -149,14 +172,23 @@ async fn integrate_async(
         .ok();
     ctx.request_repaint();
 
-    tokio::task::spawn_blocking(|| {
-        crate::integrate::integrate_with_report(
+    tokio::task::spawn_blocking(move || {
+        let fingerprint = Fingerprint::capture(&fsd_pak, &config, &entries, |spec| {
+            resolved.get(spec).map(|info| info.resolution.url.0.clone())
+        });
+        let report = crate::integrate::integrate_with_report(
             fsd_pak,
             config,
             selection.mods.into_iter().zip(paths).collect(),
             selection.locations,
             selection.skipped,
-        )
+        )?;
+        let record = if report.diagnostics_errors.is_empty() {
+            fingerprint.and_then(Record::capture)
+        } else {
+            None
+        };
+        Ok((report, record))
     })
     .await?
 }
@@ -193,6 +225,7 @@ async fn prepare_installation(
     (
         crate::installation::validation::InstallSelection,
         Vec<PathBuf>,
+        HashMap<ModSpecification, ModInfo>,
     ),
     IntegrationError,
 > {
@@ -270,7 +303,7 @@ async fn prepare_installation(
     let paths = store.fetch_mods_ordered(&urls, update, Some(tx)).await;
     // Drain the first attempt's progress before a retry can publish new progress.
     let _ = progress_task.await;
-    Ok((selection, paths?))
+    Ok((selection, paths?, mods))
 }
 
 #[cfg(test)]

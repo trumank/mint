@@ -23,6 +23,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let mut report = crate::installation::report::InstallReport {
         installed: 0,
         skipped,
+        diagnostics_errors: Vec::new(),
     };
     // Defense in depth for callers that supply already-resolved mod inputs.
     // Keep source locations aligned with the filtered inputs.
@@ -565,7 +566,7 @@ fn finish_install(
     mintfixed_crash_vanilla_pak: &Path,
     path_mod_pak: &Path,
     prepared: Option<&[crate::crash_context::PreparedModIndex]>,
-    report: crate::installation::report::InstallReport,
+    mut report: crate::installation::report::InstallReport,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
     #[cfg(feature = "hook")]
     if let Err(err) = crate::crash_reporter::install(
@@ -573,7 +574,10 @@ fn finish_install(
         &installation.installation_type,
         bundled_crash_reporter,
     ) {
-        // Optional diagnostics must not prevent installing mods.
+        // Keep the PAK usable, but do not certify a partial installation.
+        report
+            .diagnostics_errors
+            .push(format!("BP-Crash-Reporter: {err:#}"));
         warn!(
             "BP-Crash-Reporter installation failed (mods installed, enhanced logging unavailable): {err:#}"
         );
@@ -600,6 +604,12 @@ fn finish_install(
         prepared,
     ) {
         tracing::warn!("Mintfixed crash context export skipped: {error}");
+        #[cfg(feature = "hook")]
+        if bundled_crash_reporter {
+            report
+                .diagnostics_errors
+                .push(format!("Crash context: {error}"));
+        }
     }
     Ok(report)
 }

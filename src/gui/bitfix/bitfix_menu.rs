@@ -127,23 +127,17 @@ impl App {
         }
     }
 
-    pub(in crate::gui) fn start_install_for_active(&mut self, ctx: &egui::Context) {
-        if self.install_state.integrate_rid.is_some() || self.install_state.update_rid.is_some() {
-            return;
-        }
-        if !self.preflight_bitfix_sources() || !self.preflight_bitfix_proxy() {
-            return;
-        }
-        let data = &self.state.mod_data;
-        let mods = data.ordered_install_entries(&data.active_profile);
-        let Some(fsd_pak) = self.state.config.drg_pak_path.clone() else {
-            self.status_state.last_action =
-                Some(LastAction::failure("DRG install not configured".into()));
-            return;
-        };
-        self.status_state.last_action = None;
-        self.install_state.cache_install_rid = None;
-        self.install_state.install_phase = message::InstallPhase::Resolving;
+    pub(in crate::gui) fn start_integrate_job(
+        &mut self,
+        ctx: &egui::Context,
+        mods: Vec<crate::state::InstallEntry>,
+        fsd_pak: PathBuf,
+    ) {
+        self.install_state
+            .installation_tracker
+            .invalidate(&self.state);
+        let gate = std::sync::Arc::new(crate::state::installation_state::InstallGate::default());
+        self.install_state.install_gate = gate.clone();
         self.install_state.integrate_rid = Some(message::Integrate::send(
             &mut self.request_counter,
             self.state.store.clone(),
@@ -152,7 +146,34 @@ impl App {
             self.state.config.deref().into(),
             self.tx.clone(),
             ctx.clone(),
+            gate,
         ));
+    }
+
+    pub(in crate::gui) fn start_install_for_active(&mut self, ctx: &egui::Context) {
+        if self.install_state.integrate_rid.is_some() || self.install_state.update_rid.is_some() {
+            return;
+        }
+        if !self.preflight_unavailable_mods(false) || !self.preflight_bitfix_proxy() {
+            return;
+        }
+        let data = &self.state.mod_data;
+        let mods = match data.try_ordered_install_entries(&data.active_profile) {
+            Ok(mods) => mods,
+            Err(error) => {
+                self.status_state.last_action = Some(LastAction::failure(error.to_string()));
+                return;
+            }
+        };
+        let Some(fsd_pak) = self.state.config.drg_pak_path.clone() else {
+            self.status_state.last_action =
+                Some(LastAction::failure("DRG install not configured".into()));
+            return;
+        };
+        self.status_state.last_action = None;
+        self.install_state.cache_install_rid = None;
+        self.install_state.install_phase = message::InstallPhase::Resolving;
+        self.start_integrate_job(ctx, mods, fsd_pak);
         self.status_state.problematic_mod_id = None;
     }
 

@@ -146,14 +146,29 @@ async fn resolve_selection_and_integrate<P: AsRef<Path>>(
     info!("fetching mods...");
     let paths = state.store.fetch_mods_ordered(&urls, update, None).await?;
 
-    integrate::integrate_with_report(
+    use state::installation_state::{Fingerprint, Record, persist};
+    let config = state.config.deref().into();
+    let fingerprint = Fingerprint::capture(game_path.as_ref(), &config, &entries, |spec| {
+        mods.get(spec).map(|info| info.resolution.url.0.clone())
+    });
+    persist(state, &None);
+    let report = integrate::integrate_with_report(
         game_path,
-        state.config.deref().into(),
+        config,
         to_integrate.into_iter().zip(paths).collect(),
         selection.locations,
         selection.skipped,
-    )
-    .map(|_| ())
+    )?;
+    let record = if report.diagnostics_errors.is_empty() {
+        fingerprint.and_then(Record::capture)
+    } else {
+        None
+    };
+    if record.is_none() {
+        warn!("Installation verification incomplete: {}", report.details());
+    }
+    persist(state, &record);
+    Ok(())
 }
 
 async fn resolve_into_urls(
