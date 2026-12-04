@@ -229,6 +229,14 @@ impl App {
                             self.update_state.original_exe_path.as_deref(),
                         );
                         ui.end_row();
+                        ui.label("Shared MINT configuration:");
+                        if ui.add(crate::gui::mint_text_button("Manage…"))
+                            .on_hover_text("Native Mintfixed files automatically overwrite the shared files with exact copies. View synchronization status and backups.")
+                            .clicked()
+                        {
+                            super::compatibility::request(ui.ctx());
+                        }
+                        ui.end_row();
                         ui.label("Move local mods:");
                         if ui.add_enabled(
                             can_consolidate && !window.local_mod_folder.trim().is_empty(),
@@ -634,11 +642,22 @@ fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
             }
             path_menu_entry(
                 ui,
-                "mod_data.json",
-                &config_dir.join("mod_data.json"),
+                "mintfixed-mod_data.json",
+                &crate::state::compatibility::native_mod_data_path(config_dir),
                 false,
             );
-            path_menu_entry(ui, "cache.json", &cache_dir.join("cache.json"), false);
+            path_menu_entry(
+                ui,
+                "mintfixed-cache.json",
+                &crate::providers::native_cache_path(cache_dir),
+                false,
+            );
+            path_menu_entry(
+                ui,
+                "cache.json (shared)",
+                &cache_dir.join("cache.json"),
+                false,
+            );
             path_menu_entry(
                 ui,
                 "deprecated_mods.json",

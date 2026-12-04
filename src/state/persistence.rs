@@ -22,17 +22,38 @@ impl State {
     }
 
     fn init_inner(dirs: Dirs, recover_sync: bool) -> Result<Self, StateError> {
-        let config_path = dirs.config_dir.join("config.json");
-
-        let config = read_config_or_default(&config_path)?;
-        let config = ConfigWrapper::<VersionAnnotatedConfig>::new(&config_path, config);
-        config.save()?;
-
+        let config_path = compatibility::native_config_path(&dirs.config_dir);
+        let mod_data_path = compatibility::native_mod_data_path(&dirs.config_dir);
+        let shared_config = dirs.config_dir.join("config.json");
+        let shared_mod_data = dirs.config_dir.join("mod_data.json");
         let legacy_mod_profiles_path = dirs.config_dir.join("profiles.json");
-        let mod_data_path = dirs.config_dir.join("mod_data.json");
-        // Apply embedded defaults only for a genuinely new mod list.
-        let fresh = !mod_data_path.exists() && !legacy_mod_profiles_path.exists();
-        let mut mod_data = read_mod_data_or_default(&mod_data_path, legacy_mod_profiles_path)?;
+        let has_config = config_path.try_exists()?;
+        let has_mod_data = mod_data_path.try_exists()?;
+        // A missing native file after initialization is data loss, not a fresh install.
+        if compatibility::baseline_exists(&dirs.config_dir)? && (!has_config || !has_mod_data) {
+            return Err(validation::invalid(
+                "Native Mintfixed configuration is missing; restore it from a backup before starting",
+            ));
+        }
+        let config = read_config_or_default(if has_config {
+            &config_path
+        } else {
+            &shared_config
+        })?;
+        let fallback = if shared_mod_data.try_exists()? {
+            shared_mod_data
+        } else {
+            legacy_mod_profiles_path
+        };
+        let fresh = !has_mod_data && !fallback.try_exists()?;
+        let mut mod_data = if has_mod_data {
+            // Never fall back to another manager's data once native state exists.
+            read_mod_data_or_default(&mod_data_path, mod_data_path.clone())?
+        } else if fresh {
+            VersionAnnotatedModData::default()
+        } else {
+            migration::decode(&fs::read(&fallback)?)?.0
+        };
         if fresh {
             match &mut mod_data {
                 VersionAnnotatedModData::V0_1_0(data) | VersionAnnotatedModData::V0_3_0(data) => {
@@ -42,17 +63,34 @@ impl State {
                 VersionAnnotatedModData::V0_0_0(_) => unreachable!("mod data should be upgraded"),
             }
         }
-        if fresh {
-            config::write_atomic(&mod_data_path, &mod_data).map_err(|source| {
-                StateError::CfgWriteAtPathFailed {
-                    path: mod_data_path.clone(),
-                    source: Box::new(source),
-                }
-            })?;
+        // Validate both sources before creating the native files. Shared files are
+        // never migration destinations and remain available to other managers.
+        if !has_config {
+            compatibility::create_native(&config_path, &config)?;
         }
-        let mod_data = ConfigWrapper::<VersionAnnotatedModData>::new(mod_data_path, mod_data);
-        // The loader commits migrations before creating an auto-saving wrapper.
+        if !has_mod_data {
+            compatibility::create_native(&mod_data_path, &mod_data)?;
+        }
+        compatibility::initialize_baseline(&dirs.config_dir)?;
+        if recover_sync {
+            match compatibility::status(&dirs.config_dir) {
+                Ok(status) if status.changed() => tracing::warn!(
+                    "Shared configuration changed; using protected native Mintfixed state"
+                ),
+                Err(error) => {
+                    tracing::warn!(%error, "Could not inspect shared configuration; using protected native Mintfixed state")
+                }
+                _ => {}
+            }
+        }
+        let config = ConfigWrapper::<VersionAnnotatedConfig>::new(&config_path, config)
+            .with_shared_writer(compatibility::mirror_config);
+        let mod_data = ConfigWrapper::<VersionAnnotatedModData>::new(mod_data_path, mod_data)
+            .with_shared_writer(compatibility::mirror_mod_data);
         let store = ModStore::new(&dirs.cache_dir, &config.provider_parameters)?.into();
+        // Refresh both shared copies immediately on startup, not only on exit.
+        config.save()?;
+        mod_data.save()?;
         let mut state = Self {
             dirs,
             config,

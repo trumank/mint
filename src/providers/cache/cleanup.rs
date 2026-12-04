@@ -1,4 +1,4 @@
-//! Move unused provider metadata out of cache.json without deleting downloaded blobs.
+//! Move unused provider metadata out of the native cache without deleting shared downloaded blobs.
 //! Both documents keep the regular versioned cache format.
 use std::collections::HashSet;
 

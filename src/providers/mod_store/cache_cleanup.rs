@@ -4,7 +4,7 @@ use std::io::Write;
 use tracing::{error, info};
 
 impl ModStore {
-    /// Run before Update Cache; all profile and group references, including disabled mods,
+    /// Archive from the authoritative native cache before Update Cache. All profile and group references, including disabled mods,
     /// must be passed in. Does not touch blob files or the actual mod downloads.
     pub fn archive_unreferenced(
         &self,
@@ -80,6 +80,7 @@ impl ModStore {
             &serde_json::to_vec_pretty(&archived_json).map_err(|e| fail(e.to_string()))?,
         )
         .map_err(|e| fail(e.to_string()))?;
+        temp.as_file().sync_all().map_err(|e| fail(e.to_string()))?;
         temp.persist(&archive_path)
             .map_err(|e| fail(e.to_string()))?;
 
@@ -94,6 +95,8 @@ impl ModStore {
             current_lock.cache.insert("http".to_owned(), Box::new(http));
         }
         current_lock.revision = current_lock.revision.wrapping_add(1);
+        // ConfigWrapper commits native metadata first and refreshes the shared
+        // cache afterwards; a failed mirror never rolls back the native save.
         current_lock.save().map_err(|e| fail(e.to_string()))?;
 
         // Only report entries that were actually removed from the active cache.

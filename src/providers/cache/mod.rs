@@ -1,4 +1,5 @@
 pub(in crate::providers) mod cleanup;
+pub(in crate::providers) mod compatibility;
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
@@ -12,6 +13,11 @@ use snafu::prelude::*;
 use crate::state::config::ConfigWrapper;
 
 pub type ProviderCache = Arc<RwLock<ConfigWrapper<VersionAnnotatedCache>>>;
+
+/// The authoritative provider metadata path (the shared cache remains cache.json).
+pub fn native_cache_path(dir: &Path) -> PathBuf {
+    dir.join("mintfixed-cache.json")
+}
 
 #[typetag::serde(tag = "type")]
 pub trait ModProviderCache: Sync + Send + std::fmt::Debug {
@@ -103,6 +109,8 @@ impl Default for MaybeVersionedCache {
 
 #[derive(Debug, Snafu)]
 pub enum CacheError {
+    #[snafu(display("could not persist native cache: {reason}"))]
+    CachePersistenceFailed { reason: String },
     #[snafu(display("failed to read cache.json with provided path {}", search_path.display()))]
     CacheJsonReadFailed {
         source: std::io::Error,
@@ -144,6 +152,12 @@ pub(crate) fn read_cache_metadata_or_default(
                 });
             };
             let version = obj_map.remove("version");
+            if version.as_ref().is_some_and(|value| !value.is_string()) {
+                return Err(CacheError::DeserializeJsonFailed {
+                    source: None,
+                    reason: "cache version is not a string",
+                });
+            }
             if let Some(v) = version
                 && let serde_json::Value::String(vs) = v
             {
@@ -161,7 +175,12 @@ pub(crate) fn read_cache_metadata_or_default(
                             })?,
                         }
                     }
-                    _ => unimplemented!(),
+                    _ => {
+                        return Err(CacheError::DeserializeJsonFailed {
+                            source: None,
+                            reason: "unsupported cache version",
+                        });
+                    }
                 }
             } else {
                 // HACK: workaround a serde issue relating to flattening with tags involving

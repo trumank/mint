@@ -8,9 +8,12 @@ use super::*;
 pub trait ConfigTrait: std::fmt::Debug + Default + Serialize + DeserializeOwned {}
 impl<T> ConfigTrait for T where T: std::fmt::Debug + Default + Serialize + DeserializeOwned {}
 
+pub(crate) type SharedWriter<C> = fn(&Path, &C) -> Result<(), StateError>;
+
 /// Wrapper around an object that is written to a file when dropped
 #[derive(Debug)]
 pub struct ConfigWrapper<C: ConfigTrait> {
+    shared_writer: Option<SharedWriter<C>>,
     save_revision: std::sync::atomic::AtomicU64,
     path: Option<PathBuf>,
     config: C,
@@ -23,6 +26,7 @@ impl<C: ConfigTrait> ConfigWrapper<C> {
             config,
             save_revision: Default::default(),
             path: Some(path.as_ref().to_path_buf()),
+            shared_writer: None,
         }
     }
 
@@ -32,7 +36,14 @@ impl<C: ConfigTrait> ConfigWrapper<C> {
             save_revision: Default::default(),
             config,
             path: None,
+            shared_writer: None,
         }
+    }
+
+    /// Attach a compatibility writer to this file-backed native configuration.
+    pub(crate) fn with_shared_writer(mut self, writer: SharedWriter<C>) -> Self {
+        self.shared_writer = Some(writer);
+        self
     }
 
     /// Try our best to ensure that the config written is complete to protect against partial
@@ -43,6 +54,15 @@ impl<C: ConfigTrait> ConfigWrapper<C> {
     ///
     /// See <https://stackoverflow.com/questions/70362352/atomic-file-create-write>.
     pub fn save(&self) -> Result<(), StateError> {
+        if let Err(error) = self.save_with_shared_result()? {
+            // Native persistence already succeeded. Returning a shared-write error
+            // would cause callers to roll back memory while native disk state is committed.
+            tracing::warn!(%error, "Native configuration saved; shared compatibility copy could not be synchronized");
+        }
+        Ok(())
+    }
+
+    pub(super) fn save_with_shared_result(&self) -> Result<Result<(), StateError>, StateError> {
         if let Some(final_path) = &self.path {
             write_atomic(final_path, &self.config).map_err(|source| {
                 StateError::CfgWriteAtPathFailed {
@@ -53,7 +73,10 @@ impl<C: ConfigTrait> ConfigWrapper<C> {
         }
         self.save_revision
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(())
+        Ok(match (&self.path, self.shared_writer) {
+            (Some(path), Some(write)) => write(path, &self.config),
+            _ => Ok(()),
+        })
     }
 
     pub fn revision(&self) -> u64 {

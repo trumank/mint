@@ -1,6 +1,5 @@
 // ModStore orchestration methods mechanically extracted; bodies unchanged.
 use super::*;
-use crate::state::config::ConfigWrapper;
 use snafu::prelude::*;
 use std::path::Path;
 
@@ -23,11 +22,7 @@ impl ModStore {
             }
         }
 
-        let cache_metadata_path = cache_path.as_ref().join("cache.json");
-
-        let cache = read_cache_metadata_or_default(&cache_metadata_path)?;
-        let cache = ConfigWrapper::new(&cache_metadata_path, cache);
-        cache.save().unwrap();
+        let cache = crate::providers::cache::compatibility::open(cache_path.as_ref())?;
 
         Ok(Self {
             cache_path: cache_path.as_ref().to_path_buf(),

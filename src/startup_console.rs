@@ -13,7 +13,13 @@ pub(crate) fn attach_parent() {
 
 /// Read the active config after application-data relocation, without loading mods.
 pub(crate) fn open_if_enabled(config_dir: &Path) -> windows::core::Result<()> {
-    let enabled = std::fs::read(config_dir.join("config.json"))
+    let native = mint::state::compatibility::native_config_path(config_dir);
+    let path = if native.try_exists().unwrap_or(true) {
+        native
+    } else {
+        config_dir.join("config.json")
+    };
+    let enabled = std::fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<VersionAnnotatedConfig>(&bytes).ok())
         .is_some_and(|config| match config {

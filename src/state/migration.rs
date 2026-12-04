@@ -7,7 +7,7 @@ use std::{io::Write, path::Path};
 
 const VERSION: &str = "0.3.0";
 
-fn decode(bytes: &[u8]) -> Result<(VersionAnnotatedModData, bool), StateError> {
+pub(super) fn decode(bytes: &[u8]) -> Result<(VersionAnnotatedModData, bool), StateError> {
     let value: Value = serde_json::from_slice(bytes).context(ModDataDeserializationFailedSnafu)?;
     let version = value.get("version");
     let current = version.and_then(Value::as_str) == Some(VERSION);

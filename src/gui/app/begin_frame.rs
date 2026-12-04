@@ -37,6 +37,7 @@ impl App {
             let theme = GuiTheme::into_egui_theme(self.state.config.gui_theme);
             ctx.memory_mut(|m| m.options.theme_preference = theme);
 
+            settings::compatibility::check_startup(&self.state, ctx);
             message::CheckUpdates::send(self, ctx);
         }
 

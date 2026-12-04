@@ -25,6 +25,9 @@ impl eframe::App for App {
         }
         // Paint one foreground modal after the normal UI, including Settings.
         settings::consolidation::show(self, ctx);
+        if self.consolidation.is_none() {
+            settings::compatibility::show(self, ctx);
+        }
         if let Some(action) = LastAction::take_queued(ctx) {
             self.status_state.last_action = Some(action);
         }

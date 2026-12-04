@@ -1,6 +1,7 @@
 //! Persistent state models, profile resolution, and safe startup/loading.
 //!
 //! Keep the public `state::*` API stable; implementations live in focused modules.
+pub mod compatibility;
 pub mod config;
 mod groups;
 pub(crate) use groups::attach_group;

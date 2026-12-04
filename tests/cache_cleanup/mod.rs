@@ -98,7 +98,7 @@ fn moves_only_unreferenced_mods_and_related_metadata() {
     let moved = store.archive_unreferenced(&kept_specs()).unwrap();
     assert_eq!(moved, 2); // one mod.io mod and one HTTP URL
 
-    let active = read_json(&dir.path().join("cache.json"));
+    let active = read_json(&dir.path().join("mintfixed-cache.json"));
     let archived = read_json(&dir.path().join("deprecated_mods.json"));
     let live_modio = &active["cache"]["modio"];
     let old_modio = &archived["cache"]["modio"];
@@ -182,7 +182,7 @@ fn an_exact_pin_protects_mod_and_modfile_even_with_a_different_slug() {
     let pinned = spec("https://mod.io/g/drg/m/renamed-hardhat#2016954/2512163");
     assert_eq!(store.archive_unreferenced(&[pinned]).unwrap(), 4);
 
-    let active = read_json(&dir.path().join("cache.json"));
+    let active = read_json(&dir.path().join("mintfixed-cache.json"));
     assert!(active["cache"]["modio"]["mods"].get("2016954").is_some());
     assert!(
         active["cache"]["modio"]["modfile_blobs"]
@@ -222,12 +222,15 @@ fn a_disabled_or_inactive_reference_must_still_be_passed_to_cleanup() {
 fn rejects_unknown_modio_reference_without_touching_files() {
     let dir = tempfile::tempdir().unwrap();
     let store = make_store(dir.path());
-    let before = fs::read(dir.path().join("cache.json")).unwrap();
+    let before = fs::read(dir.path().join("mintfixed-cache.json")).unwrap();
 
     let result =
         store.archive_unreferenced(&[spec("https://mod.io/g/drg/m/kept-mod#invalid_fragment")]);
     assert!(result.is_err());
-    assert_eq!(before, fs::read(dir.path().join("cache.json")).unwrap());
+    assert_eq!(
+        before,
+        fs::read(dir.path().join("mintfixed-cache.json")).unwrap()
+    );
     assert!(!dir.path().join("deprecated_mods.json").exists());
 }
 
@@ -237,10 +240,13 @@ fn malformed_existing_archive_is_an_error_and_does_not_change_active_cache() {
     let store = make_store(dir.path());
     let archive_path = dir.path().join("deprecated_mods.json");
     fs::write(&archive_path, "{not valid json").unwrap();
-    let before = fs::read(dir.path().join("cache.json")).unwrap();
+    let before = fs::read(dir.path().join("mintfixed-cache.json")).unwrap();
 
     assert!(store.archive_unreferenced(&kept_specs()).is_err());
-    assert_eq!(before, fs::read(dir.path().join("cache.json")).unwrap());
+    assert_eq!(
+        before,
+        fs::read(dir.path().join("mintfixed-cache.json")).unwrap()
+    );
     assert_eq!(fs::read(&archive_path).unwrap(), b"{not valid json");
 }
 
@@ -254,4 +260,197 @@ fn cleanup_keeps_downloaded_blob_files_on_disk() {
 
     assert_eq!(store.archive_unreferenced(&kept_specs()).unwrap(), 2);
     assert_eq!(fs::read(blob_path).unwrap(), b"existing pak data");
+}
+
+#[test]
+fn dual_cache_migration_preserves_native_metadata_and_shared_blobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut input = sample_cache();
+    input["cache"]["modio"]["unavailable_names"] =
+        json!({"gone": {"failures": 2, "last_checked": null}});
+    write_json(&root.join("cache.json"), &input);
+    fs::create_dir(root.join("blobs")).unwrap();
+    fs::write(root.join("blobs/kept-blob"), b"archive").unwrap();
+    let store = ModStore::new(root, &HashMap::new()).unwrap();
+    let native = read_json(&root.join("mintfixed-cache.json"));
+    assert_eq!(
+        native["cache"]["modio"]["unavailable_names"]["gone"]["failures"],
+        2
+    );
+    assert_eq!(
+        read_json(&root.join("cache.json"))["cache"]["modio"]["unavailable_names"]["gone"]["failures"],
+        2
+    );
+    assert_eq!(
+        fs::read(root.join("cache.json")).unwrap(),
+        fs::read(root.join("mintfixed-cache.json")).unwrap()
+    );
+    assert_eq!(fs::read(root.join("blobs/kept-blob")).unwrap(), b"archive");
+    drop(store);
+    let external = b"{\"version\":\"0.0.0\",\"cache\":{}}";
+    fs::write(root.join("cache.json"), external).unwrap();
+    let reopened = ModStore::new(root, &HashMap::new()).unwrap();
+    assert_eq!(read_json(&root.join("mintfixed-cache.json")), native);
+    assert_eq!(
+        fs::read(root.join("mintfixed-cache-external.bak")).unwrap(),
+        external
+    );
+    assert_eq!(
+        fs::read(root.join("cache.json")).unwrap(),
+        fs::read(root.join("mintfixed-cache.json")).unwrap()
+    );
+    assert!(
+        read_json(&root.join("cache.json"))["cache"]["modio"]["mods"]
+            .get("1033779")
+            .is_some()
+    );
+    drop(reopened);
+}
+
+#[test]
+fn dual_cache_cleanup_updates_both_without_archiving_ordinary_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = make_store(root);
+    let backup = root.join("mintfixed-cache-external.bak");
+    let before = fs::read(&backup).ok();
+    assert_eq!(store.archive_unreferenced(&kept_specs()).unwrap(), 2);
+    let native = read_json(&root.join("mintfixed-cache.json"));
+    let shared = read_json(&root.join("cache.json"));
+    assert_eq!(native, shared);
+    assert_eq!(
+        fs::read(root.join("cache.json")).unwrap(),
+        fs::read(root.join("mintfixed-cache.json")).unwrap()
+    );
+    assert!(shared["cache"]["modio"]["mods"].get("2016954").is_none());
+    assert_eq!(fs::read(&backup).ok(), before);
+}
+
+#[test]
+fn dual_cache_shared_write_failure_does_not_discard_native_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let store = make_store(root);
+    drop(store);
+    let shared = root.join("cache.json");
+    fs::remove_file(&shared).unwrap();
+    fs::create_dir(&shared).unwrap();
+    let store = ModStore::new(root, &HashMap::new()).unwrap();
+    assert_eq!(store.archive_unreferenced(&kept_specs()).unwrap(), 2);
+    assert!(
+        read_json(&root.join("mintfixed-cache.json"))["cache"]["modio"]["mods"]
+            .get("2016954")
+            .is_none()
+    );
+    fs::remove_dir(&shared).unwrap();
+    drop(store);
+    assert!(shared.is_file());
+    assert!(
+        read_json(&shared)["cache"]["modio"]["mods"]
+            .get("2016954")
+            .is_none()
+    );
+}
+
+#[test]
+fn dual_cache_does_not_replace_missing_or_corrupt_native_with_shared() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    drop(make_store(root));
+    let shared = root.join("cache.json");
+    let before = fs::read(&shared).unwrap();
+    let native = root.join("mintfixed-cache.json");
+    fs::write(&native, b"corrupt").unwrap();
+    assert!(ModStore::new(root, &HashMap::new()).is_err());
+    assert_eq!(fs::read(&native).unwrap(), b"corrupt");
+    fs::remove_file(&native).unwrap();
+    assert!(ModStore::new(root, &HashMap::new()).is_err());
+    assert!(!native.exists());
+    assert_eq!(fs::read(&shared).unwrap(), before);
+}
+
+#[test]
+fn dual_cache_unknown_version_returns_error_without_replacing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let bytes = b"{\"version\":\"99.0.0\",\"cache\":{}}";
+    fs::write(root.join("cache.json"), bytes).unwrap();
+    assert!(ModStore::new(root, &HashMap::new()).is_err());
+    assert_eq!(fs::read(root.join("cache.json")).unwrap(), bytes);
+    assert!(!root.join("mintfixed-cache.json").exists());
+}
+
+#[test]
+fn dual_cache_formatting_and_tag_order_do_not_create_external_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut input = sample_cache();
+    input["cache"]["modio"]["mods"]["1033779"]["tags"] = json!(["B", "A"]);
+    input["cache"]["modio"]["unavailable_names"] = json!({});
+    write_json(&root.join("cache.json"), &input);
+    drop(ModStore::new(root, &HashMap::new()).unwrap());
+    let backup = root.join("mintfixed-cache-external.bak");
+    assert!(!backup.exists());
+    let shared = root.join("cache.json");
+    let mut value = read_json(&shared);
+    value["cache"]["modio"]["mods"]["1033779"]["tags"] = json!(["B", "A"]);
+    fs::write(&shared, serde_json::to_vec(&value).unwrap()).unwrap();
+    drop(ModStore::new(root, &HashMap::new()).unwrap());
+    assert!(!backup.exists());
+    assert_eq!(
+        fs::read(&shared).unwrap(),
+        fs::read(root.join("mintfixed-cache.json")).unwrap()
+    );
+    fs::remove_file(&shared).unwrap();
+    drop(ModStore::new(root, &HashMap::new()).unwrap());
+    assert!(shared.is_file());
+    assert_eq!(
+        fs::read(&shared).unwrap(),
+        fs::read(root.join("mintfixed-cache.json")).unwrap()
+    );
+}
+
+#[test]
+fn dual_cache_exact_upgrade_replaces_old_projection_without_spurious_backup() {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut input = sample_cache();
+    input["cache"]["modio"]["unavailable_names"] =
+        json!({"gone": {"failures": 2, "last_checked": null}});
+    write_json(&root.join("cache.json"), &input);
+    drop(ModStore::new(root, &HashMap::new()).unwrap());
+    let native_path = root.join("mintfixed-cache.json");
+    let shared_path = root.join("cache.json");
+    let mut old_projection = read_json(&native_path);
+    old_projection["cache"]["modio"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unavailable_names");
+    // All fixture tags are empty. This reproduces the previous semantic
+    // baseline for the old, projected shared cache exactly.
+    old_projection.sort_all_objects();
+    let mut hash = Sha256::new();
+    hash.update(b"json\0");
+    hash.update(old_projection.to_string().as_bytes());
+    write_json(&shared_path, &old_projection);
+    write_json(
+        &root.join("mintfixed-cache-sync.json"),
+        &json!(hex::encode(hash.finalize())),
+    );
+    let backup = root.join("mintfixed-cache-external.bak");
+    let before = fs::read(&backup).ok();
+    let reopened = ModStore::new(root, &HashMap::new()).unwrap();
+    assert_eq!(
+        fs::read(&shared_path).unwrap(),
+        fs::read(&native_path).unwrap()
+    );
+    assert_eq!(
+        read_json(&shared_path)["cache"]["modio"]["unavailable_names"]["gone"]["failures"],
+        2
+    );
+    assert_eq!(fs::read(&backup).ok(), before);
+    drop(reopened);
 }
