@@ -42,6 +42,12 @@ use self::unmodified_game_assets::UnmodifiedGameAssetsLint;
 use crate::mod_lints::conflicting_mods::ConflictingModsLint;
 use crate::providers::{ModSpecification, ReadSeek};
 
+/// Whether a profile entry is eligible for archive and asset linting.
+/// Bitfix scripts must be excluded before resolving or fetching mods.
+pub fn is_lintable_spec(spec: &ModSpecification) -> bool {
+    !crate::bitfix::is_patch_spec(spec)
+}
+
 #[derive(Debug, Snafu)]
 pub enum LintError {
     #[snafu(transparent)]
@@ -76,7 +82,7 @@ impl LintCtxt {
         // Integration already sets them apart the same way.
         let mods = mods
             .into_iter()
-            .filter(|(spec, _)| !crate::bitfix::is_patch_spec(spec))
+            .filter(|(spec, _)| is_lintable_spec(spec))
             .collect();
         Ok(Self { mods, fsd_pak_path })
     }
@@ -347,6 +353,46 @@ pub fn run_lints(
 #[cfg(test)]
 mod bitfix_script_tests {
     use super::*;
+
+    #[test]
+    fn lint_eligibility_handles_local_and_remote_scripts() {
+        for url in [
+            "D:/mods/missing.lua",
+            "https://example.invalid/fix.LUA?download=1#fragment",
+            "https://example.invalid/fix.lua#fragment",
+        ] {
+            assert!(!is_lintable_spec(&ModSpecification::new(url.into())));
+        }
+        for url in [
+            "D:/mods/SomeMod.pak",
+            "https://example.invalid/mod.zip?file=fix.lua",
+            "https://mod.io/g/drg/m/example",
+        ] {
+            assert!(is_lintable_spec(&ModSpecification::new(url.into())));
+        }
+    }
+
+    #[test]
+    fn lint_run_ignores_missing_lua_and_checks_real_pak() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing.lua");
+        let pak = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_assets/lints/A.pak");
+        let pak_spec = ModSpecification::new("A.pak".into());
+        let mods = IndexSet::from_iter([
+            (
+                ModSpecification::new(missing.to_string_lossy().into_owned()),
+                missing,
+            ),
+            (pak_spec.clone(), pak),
+        ]);
+        let report = run_lints(&BTreeSet::from([LintId::ASSET_REGISTRY_BIN]), mods, None).unwrap();
+        assert!(
+            report
+                .asset_register_bin_mods
+                .unwrap()
+                .contains_key(&pak_spec)
+        );
+    }
 
     #[test]
     fn lint_ctxt_skips_bitfix_scripts() {

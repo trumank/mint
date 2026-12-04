@@ -4,7 +4,7 @@ use crate::gui::{
     request_counter::{RequestCounter, RequestID},
 };
 use crate::integrate::IntegrationError;
-use crate::mod_lints::{LintId, LintReport};
+use crate::mod_lints::{LintId, LintReport, is_lintable_spec};
 use crate::providers::{FetchProgress, ModResolution, ModSpecification, ModStore, ProviderError};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -24,13 +24,15 @@ impl LintMods {
     pub fn send(
         rc: &mut RequestCounter,
         store: Arc<ModStore>,
-        mods: Vec<ModSpecification>,
+        mut mods: Vec<ModSpecification>,
         enabled_lints: BTreeSet<LintId>,
         game_pak_path: Option<PathBuf>,
         tx: Sender<Message>,
         ctx: egui::Context,
     ) -> MessageHandle<()> {
         let rid = rc.next();
+        // Filter before resolution so a missing or inaccessible script cannot abort the scan.
+        mods.retain(is_lintable_spec);
 
         let handle = tokio::task::spawn(async move {
             let paths_res =

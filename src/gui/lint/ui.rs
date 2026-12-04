@@ -8,7 +8,7 @@ impl App {
         self.state
             .mod_data
             .for_each_enabled_mod(&self.state.mod_data.active_profile, |mc| {
-                if seen.insert(mc.spec.clone()) {
+                if crate::mod_lints::is_lintable_spec(&mc.spec) && seen.insert(mc.spec.clone()) {
                     specs.push(mc.spec.clone());
                 }
             });

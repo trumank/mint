@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use tracing::{debug, info};
 
-use mint::mod_lints::{LintId, run_lints};
+use mint::mod_lints::{LintId, is_lintable_spec, run_lints};
 use mint::providers::ProviderFactory;
 use mint::{
     Dirs, MintError, resolve_ordered_with_provider_init,
@@ -311,8 +311,13 @@ async fn action_lint(dirs: Dirs, action: ActionLint) -> Result<()> {
         .validate_profile_references(&action.profile)?;
     let mut mods = Vec::new();
     state.mod_data.for_each_mod(&action.profile, |mc| {
-        mods.push(mc.spec.clone());
+        if is_lintable_spec(&mc.spec) {
+            mods.push(mc.spec.clone());
+        }
     });
+    if mods.is_empty() {
+        return Err(anyhow!("No lintable mods in this profile"));
+    }
 
     let mod_paths = resolve_ordered_with_provider_init(&mut state, &mods, init_provider).await?;
 

@@ -1,7 +1,7 @@
 //! Mod scan selection and focus filtering (no GUI widgets).
 use std::collections::BTreeSet;
 
-use crate::mod_lints::LintReport;
+use crate::mod_lints::{LintReport, is_lintable_spec};
 use crate::providers::ModSpecification;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -36,11 +36,11 @@ pub(in crate::gui) fn choose_mods(
     selected: &BTreeSet<ModSpecification>,
     focus: Option<&ModSpecification>,
 ) -> Result<(Vec<ModSpecification>, Option<ModSpecification>), &'static str> {
-    // Ensure identical specs (e.g. a mod present in several groups) are not linted twice.
+    // Exclude non-archive scripts and ensure identical specs are not linted twice.
     let mut seen = BTreeSet::new();
     let available: Vec<_> = available
         .iter()
-        .filter(|s| seen.insert((*s).clone()))
+        .filter(|s| is_lintable_spec(s) && seen.insert((*s).clone()))
         .cloned()
         .collect();
     match scope {
@@ -51,7 +51,7 @@ pub(in crate::gui) fn choose_mods(
                 .filter(|s| selected.contains(s))
                 .collect();
             if included.is_empty() {
-                Err("Select at least one enabled mod")
+                Err("Select at least one enabled lintable mod")
             } else {
                 Ok((included, None))
             }
@@ -59,14 +59,14 @@ pub(in crate::gui) fn choose_mods(
         LintScope::Focus => {
             let anchor = focus.ok_or("Choose a focus mod")?;
             if !available.contains(anchor) {
-                return Err("Focus mod is no longer enabled in this profile");
+                return Err("Focus mod is not an enabled lintable mod in this profile");
             }
             if available.len() < 2 {
-                return Err("At least two enabled mods are needed for comparison");
+                return Err("At least two enabled lintable mods are needed for comparison");
             }
             Ok((available, Some(anchor.clone())))
         }
-        LintScope::All => Err("No enabled mods in this profile"),
+        LintScope::All => Err("No enabled lintable mods in this profile"),
     }
 }
 
