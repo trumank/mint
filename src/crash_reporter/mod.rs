@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
 mod install_files;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod linux_watcher;
 mod symbols;
 #[cfg(target_os = "windows")]
 mod windows_process;
@@ -275,6 +277,12 @@ fn install_inner(bin_dir: &Path, installation_type: &DRGInstallationType) -> Res
         dir.join("bpcrash-proton.sh"),
         include_str!("../../assets/bpcrash/bpcrash-proton.sh"),
     )?;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let Err(err) = linux_watcher::install(&dir) {
+        // Native post-exit triage is optional. Do not fail the Windows-side
+        // reporter install, and retain an existing watcher on download failure.
+        warn!("BP-Crash-Reporter: native watcher update failed: {err:#}");
+    }
     symbols::spawn_fetch(dir.clone(), bin_dir.join(process));
     info!("BP-Crash-Reporter: installation ready at {}", dir.display());
     Ok(())

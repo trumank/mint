@@ -3,10 +3,10 @@
 This patch preserves the pinned, checksum-verified injection executable and the
 existing `--once` hook. Install Mods creates `bpcrash-proton.sh` next to it.
 
-The pinned BP-Crash-Reporter 1.6.0 Windows executable supports post-exit triage.
+The pinned BP-Crash-Reporter Windows executable supports post-exit triage.
 Install Mods provides `bpcrash.exe`; no separate `bpcrash-triage.exe` is needed.
-Extract the matching native `bpcrash-watch` from the official 1.6.0 Linux release
-and copy it into `FSD/Binaries/Win64/mintfixed-bpcrash/` on Linux. Make it executable.
+On x86-64 Linux it also installs the native `bpcrash-watch` from the matching
+release, verifies the archive SHA-256 and records the installed binary hash.
 Do not replace `bpcrash.exe`: the installer verifies it against its release marker.
 
 Set the Steam launch option to:
@@ -28,8 +28,8 @@ old experimental two-line marker is no longer accepted by the new watcher.
 Only Linux-produced merged PAK fingerprints receive the optional relative path.
 Old reporters continue to parse the v2 manifest but may reject Linux paths.
 
-The native watcher is still provisioned manually; the Windows triage executable
-is now maintained by Mintfixed's existing verified installer. Verify real Proton
-launch commands, timestamp equality and Steam relaunch behavior before shipping.
-The wrapper requires a recognizable Proton `run` or `waitforexitandrun` command
-in Steam's expanded launch arguments.
+Both the native watcher and Windows triage executable are now maintained by
+Mintfixed's installer. A watcher download failure is logged and leaves any
+existing watcher intact. Verify real Proton launch commands, timestamp equality
+and Steam relaunch behavior before shipping. The wrapper requires a recognizable
+Proton `run` or `waitforexitandrun` command in Steam's expanded launch arguments.

@@ -24,6 +24,12 @@ enum ModAttribution {
     Candidates(Vec<String>),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ReportInfo {
+    version: Option<String>,
+    compatibility: Vec<String>,
+}
+
 #[derive(Clone)]
 pub(in crate::gui) struct RecentCrash {
     path: PathBuf,
@@ -33,6 +39,7 @@ pub(in crate::gui) struct RecentCrash {
     detail: Option<String>,
     attribution: ModAttribution,
     bitfix: Vec<String>,
+    info: ReportInfo,
     open_error: Option<String>,
 }
 
@@ -83,12 +90,13 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
     {
         return None;
     }
-    let (attribution, bitfix) = read_attributions(&path);
+    let (attribution, bitfix, info) = read_attributions(&path);
     Some(RecentCrash {
         timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
         name,
         attribution,
         bitfix,
+        info,
         path,
         seen_file: seen_file.to_path_buf(),
         detail: (!detail.is_empty()).then_some(detail),
@@ -96,9 +104,9 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
     })
 }
 
-fn read_attributions(path: &Path) -> (ModAttribution, Vec<String>) {
+fn read_attributions(path: &Path) -> (ModAttribution, Vec<String>, ReportInfo) {
     let Ok(file) = std::fs::File::open(path) else {
-        return (ModAttribution::Pending, Vec::new());
+        return (ModAttribution::Pending, Vec::new(), ReportInfo::default());
     };
     let mut bytes = Vec::new();
     if file
@@ -106,13 +114,67 @@ fn read_attributions(path: &Path) -> (ModAttribution, Vec<String>) {
         .read_to_end(&mut bytes)
         .is_err()
     {
-        return (ModAttribution::Pending, Vec::new());
+        return (ModAttribution::Pending, Vec::new(), ReportInfo::default());
     }
     if bytes.len() as u64 > MAX_ATTRIBUTION_READ {
-        return (ModAttribution::Unavailable, Vec::new());
+        return (
+            ModAttribution::Unavailable,
+            Vec::new(),
+            ReportInfo::default(),
+        );
     }
     let body = String::from_utf8_lossy(&bytes);
-    (parse_mod_attribution(&body), parse_bitfix(&body))
+    // Ignore a trailing partial line while the reporter appends its findings.
+    let complete = body.rsplit_once('\n').map_or("", |(complete, _)| complete);
+    (
+        parse_mod_attribution(complete),
+        parse_bitfix(complete),
+        parse_report_info(complete),
+    )
+}
+
+// Translate only the reporter's explicit verdicts. Do not infer a diagnosis from
+// package names, stack addresses or the current mod profile.
+fn parse_report_info(body: &str) -> ReportInfo {
+    let mut info = ReportInfo::default();
+    if body.starts_with("=== BPCrashHandler report ===") {
+        info.version = body
+            .lines()
+            .take(8)
+            .take_while(|line| !line.trim_start().starts_with("---"))
+            .filter_map(|line| line.split_once(':'))
+            .find_map(|(key, value)| {
+                let value = value.trim();
+                (key.trim() == "version" && !value.is_empty() && value.len() <= 128)
+                    .then(|| value.to_owned())
+            });
+    }
+    let mut in_compat = false;
+    for line in body.lines().map(str::trim) {
+        if line.starts_with("---") {
+            in_compat = line == PAK_COMPAT_MARKER;
+        } else if in_compat
+            && let Some((key, value)) = line.split_once(':')
+            && key.trim() == "verdict"
+        {
+            let description = match value.trim() {
+                "stale_copy" => "Outdated Blueprint replacement detected.",
+                "probable_stale_copy" => "Potential outdated Blueprint replacement.",
+                "no_stale_copy_found" => "No stale Blueprint replacement found by the reporter.",
+                "parent_package_not_installed" => {
+                    "Required parent package not found by the reporter."
+                }
+                "parent_package_present" => {
+                    "Parent package present; possible dependency version mismatch."
+                }
+                _ => continue,
+            };
+            if !info.compatibility.iter().any(|item| item == description) {
+                info.compatibility.push(description.to_owned());
+            }
+        }
+    }
+    info
 }
 
 #[cfg(test)]
@@ -191,7 +253,12 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
     let mut parents = BTreeMap::new();
     let mut stale_verdict = false;
     let mut parent_verdict = None;
+    let mut compatibility_started = false;
+    let mut compatibility_verdict = false;
     for line in body.lines().map(str::trim) {
+        if line == PAK_COMPAT_MARKER {
+            compatibility_started = true;
+        }
         if line.starts_with("---") {
             section = match line {
                 ATTRIBUTION_MARKER => Section::Attribution,
@@ -227,6 +294,7 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
             }
             Section::PakCompatibility => {
                 if key == "verdict" {
+                    compatibility_verdict = true;
                     match value {
                         "stale_copy" | "probable_stale_copy" => stale_verdict = true,
                         "parent_package_not_installed" => parent_verdict = Some(false),
@@ -302,7 +370,13 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
         }
     }
     if names.is_empty() {
-        ModAttribution::NoMatch
+        if compatibility_started && !compatibility_verdict {
+            ModAttribution::Pending
+        } else {
+            // Legacy reporters do not provide a global completion marker.
+            // The UI presents this as provisional, not a final diagnosis.
+            ModAttribution::NoMatch
+        }
     } else {
         ModAttribution::Candidates(names)
     }
@@ -362,6 +436,9 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
             ui.set_min_width(420.0);
             ui.label("Mintfixed found a new DRG crash report since you last checked.");
             ui.label(format!("Crash: {}", crash.timestamp));
+            if let Some(version) = &crash.info.version {
+                ui.weak(format!("BP-Crash-Reporter: {version}"));
+            }
             if let Some(detail) = &crash.detail {
                 ui.separator();
                 ui.label(egui::RichText::new("Error").strong());
@@ -383,8 +460,16 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                     ui.weak("PAK mod attribution unavailable for this report.");
                 }
                 ModAttribution::NoMatch => {
-                    ui.weak("No matching PAK mod identified.");
+                    ui.weak("No matching PAK mod reported so far.");
                 }
+            }
+            if !crash.info.compatibility.is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new("Detected compatibility issues").strong());
+                for finding in &crash.info.compatibility {
+                    ui.add(egui::Label::new(finding.as_str()).wrap());
+                }
+                ui.weak("Reported by BP-Crash-Reporter; not a confirmed cause.");
             }
             if !crash.bitfix.is_empty() {
                 ui.separator();
@@ -451,6 +536,7 @@ enum CrashEvent {
     New(RecentCrash),
     Attribution(PathBuf, ModAttribution),
     Bitfix(PathBuf, Vec<String>),
+    Info(PathBuf, ReportInfo),
 }
 
 type ReportStamp = (u64, std::time::SystemTime);
@@ -475,8 +561,12 @@ fn refresh_attributions(
             return false;
         };
         if *stamp != Some(current) {
+            let (attribution, bitfix, info) = read_attributions(&crash.path);
+            // Do not publish a snapshot if the writer changed the file during the read.
+            if report_stamp(&crash.path) != Some(current) {
+                return true;
+            }
             *stamp = Some(current);
-            let (attribution, bitfix) = read_attributions(&crash.path);
             if crash.attribution != attribution {
                 crash.attribution = attribution.clone();
                 send(CrashEvent::Attribution(crash.path.clone(), attribution));
@@ -484,6 +574,10 @@ fn refresh_attributions(
             if crash.bitfix != bitfix {
                 crash.bitfix = bitfix.clone();
                 send(CrashEvent::Bitfix(crash.path.clone(), bitfix));
+            }
+            if crash.info != info {
+                crash.info = info.clone();
+                send(CrashEvent::Info(crash.path.clone(), info));
             }
         }
         true
@@ -540,6 +634,8 @@ impl CrashMonitor {
                         ));
                         let _ = send_report
                             .send(CrashEvent::Bitfix(crash.path.clone(), crash.bitfix.clone()));
+                        let _ = send_report
+                            .send(CrashEvent::Info(crash.path.clone(), crash.info.clone()));
                         repaint.request_repaint();
                         watched.push((crash, None));
                     }
@@ -611,10 +707,22 @@ impl CrashMonitor {
                     }
                     continue;
                 }
+                CrashEvent::Info(path, info) => {
+                    for report in [shown.as_mut(), self.pending.as_mut()]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if report.path == path {
+                            report.info = info.clone();
+                        }
+                    }
+                    continue;
+                }
             };
             if let Some(current) = shown.as_mut().filter(|current| current.path == report.path) {
                 current.attribution = report.attribution;
                 current.bitfix = report.bitfix;
+                current.info = report.info;
                 continue;
             }
             // If multiple reports arrive together, prefer the newest. Keep
@@ -731,12 +839,13 @@ fn find_new_report(
                     .map(|(_, value)| value.trim().to_owned())
             })
             .filter(|value| !value.is_empty());
-        let (attribution, bitfix) = read_attributions(&path);
+        let (attribution, bitfix, info) = read_attributions(&path);
         let report = RecentCrash {
             timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
             name,
             attribution,
             bitfix,
+            info,
             path,
             seen_file: seen_file.to_path_buf(),
             detail,

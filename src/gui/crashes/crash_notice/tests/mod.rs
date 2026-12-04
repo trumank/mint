@@ -211,6 +211,7 @@ reason  : crash
         detail: None,
         attribution: read_mod_attribution(&path),
         bitfix: read_bitfix(&path),
+        info: ReportInfo::default(),
         open_error: None,
     };
     assert!(crash.bitfix.is_empty());
@@ -270,7 +271,7 @@ fn pak_compatibility_requires_valid_context_and_completed_verdict() {
         "{ATTRIBUTION_MARKER}\nstatus : no_recognized_assets_or_missing_functions\n\
          {PAK_COMPAT_MARKER}\nchild[1].mod[1] : Incomplete (integration_order 1)\n"
     );
-    assert_eq!(parse_mod_attribution(&report), ModAttribution::NoMatch);
+    assert_eq!(parse_mod_attribution(&report), ModAttribution::Pending);
 }
 
 #[test]
@@ -309,4 +310,40 @@ fn bitfix_evidence_categories_remain_distinct() {
             "candidates, not causes",
         ]
     );
+}
+
+#[test]
+fn report_info_reads_version_and_only_explicit_compatibility_verdicts() {
+    let body = format!(
+        "=== BPCrashHandler report ===\ntime    : 2026-12-04 22:00:00\nversion : 1.7.0\nreason  : crash\n\n\
+         {PAK_COMPAT_MARKER}\nverdict : parent_package_not_installed\n\
+         {BITFIX_MARKER}\nverdict : stale_copy\n"
+    );
+    let info = parse_report_info(&body);
+    assert_eq!(info.version.as_deref(), Some("1.7.0"));
+    assert_eq!(
+        info.compatibility,
+        ["Required parent package not found by the reporter."]
+    );
+    assert_eq!(parse_report_info("version : 1.7.0").version, None);
+}
+
+#[test]
+fn partial_verdict_is_not_published_and_later_read_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("report.txt");
+    let partial = format!(
+        "{ATTRIBUTION_MARKER}\nstatus : no_recognized_assets_or_missing_functions\n{PAK_COMPAT_MARKER}\nchild[1].mod[1] : Example (integration_order 1)\nverdict : parent_package_not_installed"
+    );
+    std::fs::write(&path, &partial).unwrap();
+    let (attribution, _, info) = read_attributions(&path);
+    assert_eq!(attribution, ModAttribution::Pending);
+    assert!(info.compatibility.is_empty());
+    std::fs::write(&path, format!("{partial}\n")).unwrap();
+    let (attribution, _, info) = read_attributions(&path);
+    assert_eq!(
+        attribution,
+        ModAttribution::Candidates(vec!["Example".into()])
+    );
+    assert_eq!(info.compatibility.len(), 1);
 }
