@@ -1,11 +1,83 @@
 //! Native Mintfixed state is authoritative. Compatibility copies are regenerated
 //! on every native save; external data is archived, never automatically imported.
 use super::*;
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{io::Write, path::Path};
 
 const BASELINE: &str = "mintfixed-compatibility.json";
+const INITIALIZING: &str = "mintfixed-initializing.json";
+const BACKUP_LIMIT: usize = 50;
+
+#[derive(Serialize, Deserialize)]
+struct Initialization {
+    version: u32,
+    config: Vec<u8>,
+    mod_data: Vec<u8>,
+}
+
+/// Snapshot both initial files before creating either native destination.
+pub(super) fn begin_initialization(
+    dir: &Path,
+    config: &VersionAnnotatedConfig,
+    mods: &VersionAnnotatedModData,
+) -> Result<(), StateError> {
+    let snapshot = Initialization {
+        version: 1,
+        config: serde_json::to_vec_pretty(config).context(CfgSerializationFailedSnafu)?,
+        mod_data: serde_json::to_vec_pretty(mods).context(CfgSerializationFailedSnafu)?,
+    };
+    create_native(&dir.join(INITIALIZING), &snapshot)?;
+    resume_initialization(dir)
+}
+
+pub(super) fn resume_initialization(dir: &Path) -> Result<(), StateError> {
+    let marker = dir.join(INITIALIZING);
+    let Some(bytes) = optional_read(&marker)? else {
+        return Ok(());
+    };
+    let snapshot: Initialization =
+        serde_json::from_slice(&bytes).context(CfgDeserializationFailedSnafu)?;
+    if snapshot.version != 1 {
+        return Err(validation::invalid("Unsupported initialization journal"));
+    }
+    // Validate the entire snapshot before creating anything.
+    let cfg: VersionAnnotatedConfig =
+        serde_json::from_slice(&snapshot.config).context(CfgDeserializationFailedSnafu)?;
+    if matches!(cfg, VersionAnnotatedConfig::Unsupported) {
+        return Err(validation::invalid(
+            "Unsupported initialization configuration",
+        ));
+    }
+    migration::decode(&snapshot.mod_data)?;
+    let files = [
+        (native_config_path(dir), snapshot.config),
+        (native_mod_data_path(dir), snapshot.mod_data),
+    ];
+    for (path, expected) in &files {
+        if let Some(actual) = optional_read(path)?
+            && actual.as_slice() != expected.as_slice()
+        {
+            return Err(validation::invalid(
+                "Native file differs from interrupted initialization; manual recovery required",
+            ));
+        }
+    }
+    for (path, expected) in &files {
+        match optional_read(path)? {
+            None => write_bytes(path, expected, false)?,
+            Some(actual) if actual.as_slice() == expected.as_slice() => {}
+            Some(_) => {
+                return Err(validation::invalid(
+                    "Native file changed during initialization",
+                ));
+            }
+        }
+    }
+    ensure_baseline(dir)?;
+    fs::remove_file(marker)?;
+    Ok(())
+}
 const SHARED_CONFIG: &str = "config.json";
 const SHARED_MOD_DATA: &str = "mod_data.json";
 
@@ -68,6 +140,10 @@ struct Baseline {
     version: u32,
     config: Option<String>,
     mod_data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_config: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_mod_data: Option<String>,
 }
 
 struct SharedFiles {
@@ -88,13 +164,33 @@ impl SharedFiles {
             version: 1,
             config: self.config.as_deref().map(digest),
             mod_data: self.mod_data.as_deref().map(digest),
+            pending_config: None,
+            pending_mod_data: None,
         }
     }
 }
 
+#[cfg(test)]
 pub(super) fn initialize_baseline(dir: &Path) -> Result<(), StateError> {
     if !baseline_exists(dir)? {
         create_native(&dir.join(BASELINE), &SharedFiles::read(dir)?.baseline())?;
+    }
+    Ok(())
+}
+
+fn empty_baseline() -> Baseline {
+    Baseline {
+        version: 2,
+        config: None,
+        mod_data: None,
+        pending_config: None,
+        pending_mod_data: None,
+    }
+}
+
+pub(super) fn ensure_baseline(dir: &Path) -> Result<(), StateError> {
+    if !baseline_exists(dir)? {
+        create_native(&dir.join(BASELINE), &empty_baseline())?;
     }
     Ok(())
 }
@@ -105,11 +201,13 @@ pub struct SharedStatus {
     pub mod_data_changed: bool,
     pub shared_config_exists: bool,
     pub shared_mod_data_exists: bool,
+    pub cache_changed: bool,
+    pub shared_cache_exists: bool,
 }
 
 impl SharedStatus {
     pub fn changed(self) -> bool {
-        self.config_changed || self.mod_data_changed
+        self.config_changed || self.mod_data_changed || self.cache_changed
     }
 }
 
@@ -127,77 +225,30 @@ pub fn status(dir: &Path) -> Result<SharedStatus, StateError> {
         mod_data_changed: baseline.mod_data != current.mod_data,
         shared_config_exists: current.config.is_some(),
         shared_mod_data_exists: current.mod_data.is_some(),
+        cache_changed: false,
+        shared_cache_exists: false,
     })
 }
 
-fn project_mod(member: &ModConfig, enabled: bool) -> Value {
-    json!({
-        "spec": &member.spec,
-        "required": member.required,
-        "enabled": enabled,
-        "priority": member.priority,
-    })
-}
-
-fn legacy_import_projection(data: &ModData_v0_1_0) -> Result<Value, StateError> {
-    validation::validate_links(data)?;
-    let mut groups = BTreeMap::new();
-    for (name, group) in &data.groups {
-        let mods: Vec<_> = group
-            .mods
-            .iter()
-            .map(|m| project_mod(m, m.enabled))
-            .collect();
-        groups.insert(name.clone(), json!({"mods": mods}));
+fn backup_dir(dir: &Path) -> Result<PathBuf, StateError> {
+    let root = dir.join("mintfixed-compatibility-backups");
+    fs::create_dir_all(&root)?;
+    let backup = tempfile::Builder::new()
+        .prefix("export-")
+        .tempdir_in(root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(backup.path(), std::fs::Permissions::from_mode(0o700))?;
     }
-    let mut profiles = BTreeMap::new();
-    for (name, profile) in &data.profiles {
-        let mut mods = Vec::new();
-        for row in &profile.mods {
-            match row {
-                ModOrGroup::Individual(member) => mods.push(project_mod(member, member.enabled)),
-                ModOrGroup::Group {
-                    group_name,
-                    enabled,
-                    member_overrides,
-                    ..
-                } => {
-                    if member_overrides.is_empty() {
-                        mods.push(json!({"group_name": group_name, "enabled": enabled}));
-                    } else {
-                        // Older formats cannot represent per-occurrence overrides.
-                        // Flatten only this occurrence in the exported copy, preserving order.
-                        for member in &data.groups[group_name].mods {
-                            mods.push(project_mod(
-                                member,
-                                *enabled && member_overrides.enabled(member),
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-        profiles.insert(name.clone(), json!({"mods": mods}));
-    }
-    Ok(json!({
-        "version": "0.1.0",
-        "active_profile": &data.active_profile,
-        "profiles": profiles,
-        "groups": groups,
-    }))
+    Ok(backup.keep())
 }
 
 fn archive(dir: &Path, shared: &SharedFiles) -> Result<(), StateError> {
     if shared.config.is_none() && shared.mod_data.is_none() {
         return Ok(());
     }
-    let root = dir.join("mintfixed-compatibility-backups");
-    fs::create_dir_all(&root)?;
-    // A private temporary directory; keep even if a later operation fails.
-    let backup = tempfile::Builder::new()
-        .prefix("export-")
-        .tempdir_in(root)?
-        .keep();
+    let backup = backup_dir(dir)?;
     for (name, bytes) in [
         (SHARED_CONFIG, &shared.config),
         (SHARED_MOD_DATA, &shared.mod_data),
@@ -206,7 +257,63 @@ fn archive(dir: &Path, shared: &SharedFiles) -> Result<(), StateError> {
             write_bytes(&backup.join(name), bytes, false)?;
         }
     }
+    prune_backups(dir, &backup);
     Ok(())
+}
+
+/// Only directories created by this feature with known regular files are eligible.
+/// Never follow symlinks or delete unrelated user files. Keep the just-created backup.
+fn prune_backups(dir: &Path, keep: &Path) {
+    let root = dir.join("mintfixed-compatibility-backups");
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut backups = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_name().to_string_lossy().starts_with("export-")
+            || !entry.file_type().is_ok_and(|t| t.is_dir())
+        {
+            continue;
+        }
+        let Ok(contents) = fs::read_dir(&path) else {
+            continue;
+        };
+        let contents: Vec<_> = contents.collect::<Result<Vec<_>, _>>().unwrap_or_default();
+        if contents.is_empty()
+            || !contents.iter().all(|e| {
+                e.file_type().is_ok_and(|t| t.is_file())
+                    && matches!(
+                        e.file_name().to_str(),
+                        Some(SHARED_CONFIG | SHARED_MOD_DATA | BASELINE)
+                    )
+            })
+        {
+            continue;
+        }
+        if let Ok(time) = entry.metadata().and_then(|m| m.modified()) {
+            backups.push((time, path));
+        }
+    }
+    backups.sort_by(|a, b| b.cmp(a));
+    let excess = backups.len().saturating_sub(BACKUP_LIMIT);
+    for (_, path) in backups
+        .into_iter()
+        .rev()
+        .filter(|(_, path)| path != keep)
+        .take(excess)
+    {
+        // Recheck each path; remove only known files, not a recursive directory tree.
+        for name in [SHARED_CONFIG, SHARED_MOD_DATA, BASELINE] {
+            let file = path.join(name);
+            if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+                let _ = fs::remove_file(file);
+            }
+        }
+        if let Err(error) = fs::remove_dir(&path) {
+            tracing::warn!(%error, "Could not prune configuration backup");
+        }
+    }
 }
 
 pub(crate) fn replace_shared(
@@ -230,13 +337,23 @@ pub(crate) fn replace_shared(
 // A v1 baseline may have been recorded before the first compatible export.
 // A v2 baseline records only copies actually published by this implementation.
 fn mirror_baseline(dir: &Path) -> Result<Baseline, StateError> {
-    let mut baseline: Baseline = serde_json::from_slice(&fs::read(dir.join(BASELINE))?)
-        .context(CfgDeserializationFailedSnafu)?;
+    let bytes = fs::read(dir.join(BASELINE))?;
+    let value = serde_json::from_slice::<Value>(&bytes).ok();
+    if let Some(version) = value
+        .as_ref()
+        .and_then(|v| v.get("version"))
+        .and_then(Value::as_u64)
+        && !matches!(version, 1 | 2)
+    {
+        return Err(validation::invalid(
+            "Unsupported compatibility baseline version",
+        ));
+    }
+    let mut baseline: Baseline =
+        serde_json::from_slice(&bytes).context(CfgDeserializationFailedSnafu)?;
     match baseline.version {
         1 => {
-            baseline.version = 2;
-            baseline.config = None;
-            baseline.mod_data = None;
+            baseline = empty_baseline();
         }
         2 => {}
         _ => {
@@ -248,33 +365,61 @@ fn mirror_baseline(dir: &Path) -> Result<Baseline, StateError> {
     Ok(baseline)
 }
 
+fn recover_baseline(dir: &Path) -> Result<Baseline, StateError> {
+    match mirror_baseline(dir) {
+        Ok(baseline) => Ok(baseline),
+        Err(StateError::CfgDeserializationFailed { .. }) => {
+            // Preserve the damaged metadata AND both shared files before resetting trust.
+            let bytes = fs::read(dir.join(BASELINE))?;
+            let shared = SharedFiles::read(dir)?;
+            let backup = backup_dir(dir)?;
+            write_bytes(&backup.join(BASELINE), &bytes, false)?;
+            for (name, data) in [
+                (SHARED_CONFIG, &shared.config),
+                (SHARED_MOD_DATA, &shared.mod_data),
+            ] {
+                if let Some(data) = data {
+                    write_bytes(&backup.join(name), data, false)?;
+                }
+            }
+            let mut baseline = empty_baseline();
+            baseline.config = shared.config.as_deref().map(digest);
+            baseline.mod_data = shared.mod_data.as_deref().map(digest);
+            config::write_atomic(&dir.join(BASELINE), &baseline)?;
+            prune_backups(dir, &backup);
+            Ok(baseline)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Publish one compatibility copy after the native file was committed.
 /// A changed external file is archived before replacement. The other file's
 /// baseline is retained, including across interrupted or partial saves.
 fn mirror_file(native_path: &Path, name: &str) -> Result<(), StateError> {
-    // Serialize baseline updates made by the two wrappers within this process.
-    // External tools do not participate in this lock.
     static MIRROR_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = MIRROR_LOCK
         .lock()
-        .map_err(|_| validation::invalid("Compatibility writer lock poisoned"))?;
+        .map_err(|_| validation::invalid("Mirror lock poisoned"))?;
     let dir = native_path
         .parent()
         .ok_or_else(|| validation::invalid("Missing configuration parent"))?;
-    let mut baseline = mirror_baseline(dir)?;
-    let slot = match name {
-        SHARED_CONFIG => &mut baseline.config,
-        SHARED_MOD_DATA => &mut baseline.mod_data,
+    let mut baseline = recover_baseline(dir)?;
+    let (published, pending) = match name {
+        SHARED_CONFIG => (&baseline.config, &baseline.pending_config),
+        SHARED_MOD_DATA => (&baseline.mod_data, &baseline.pending_mod_data),
         _ => return Err(validation::invalid("Unknown compatibility file")),
     };
     let path = dir.join(name);
-    // Publish the exact bytes that the native save committed.
     let new = fs::read(native_path)?;
     let new_digest = digest(&new);
     let old = optional_read(&path)?;
     let old_digest = old.as_deref().map(digest);
-    if old_digest.as_ref() != Some(&new_digest) && old_digest != *slot && old.is_some() {
-        // Archive only the affected file, not unrelated settings on every edit.
+    if old_digest.as_ref() != Some(&new_digest)
+        && old_digest.as_ref() != published.as_ref()
+        && old_digest.as_ref() != pending.as_ref()
+        && old.is_some()
+    {
         let shared = SharedFiles {
             config: if name == SHARED_CONFIG {
                 old.clone()
@@ -293,14 +438,33 @@ fn mirror_file(native_path: &Path, name: &str) -> Result<(), StateError> {
             "Archived external shared configuration before automatic replacement"
         );
     }
-    replace_shared(dir, name, &old, &new)?;
+    if old.as_deref() != Some(new.as_slice()) {
+        // Remember the last actual publication if an earlier commit was interrupted.
+        if old_digest.as_ref() == pending.as_ref() && pending.is_some() {
+            match name {
+                SHARED_CONFIG => baseline.config = old_digest.clone(),
+                _ => baseline.mod_data = old_digest.clone(),
+            }
+        }
+        match name {
+            SHARED_CONFIG => baseline.pending_config = Some(new_digest.clone()),
+            _ => baseline.pending_mod_data = Some(new_digest.clone()),
+        }
+        config::write_atomic(&dir.join(BASELINE), &baseline)?;
+        replace_shared(dir, name, &old, &new)?;
+    }
     if optional_read(&path)?.as_deref() != Some(new.as_slice()) {
         return Err(validation::invalid(
             "Shared configuration changed during automatic synchronization",
         ));
     }
-    if slot.as_ref() != Some(&new_digest) {
-        *slot = Some(new_digest);
+    let (published, pending) = match name {
+        SHARED_CONFIG => (&mut baseline.config, &mut baseline.pending_config),
+        _ => (&mut baseline.mod_data, &mut baseline.pending_mod_data),
+    };
+    if published.as_ref() != Some(&new_digest) || pending.is_some() {
+        *published = Some(new_digest);
+        *pending = None;
         config::write_atomic(&dir.join(BASELINE), &baseline)?;
     }
     Ok(())
@@ -320,13 +484,15 @@ pub(super) fn mirror_mod_data(
     mirror_file(path, SHARED_MOD_DATA)
 }
 
-/// Retry both copies explicitly; unlike routine saves, report mirror failures
+/// Retry all three copies explicitly; unlike routine saves, report mirror failures
 /// to the caller without implying that the authoritative native save failed.
 pub fn export(state: &State) -> Result<(), StateError> {
     let config = state.config.save_with_shared_result();
     let mod_data = state.mod_data.save_with_shared_result();
+    let cache = state.store.synchronize_shared_cache();
     config??;
     mod_data??;
+    cache?;
     Ok(())
 }
 
@@ -338,11 +504,14 @@ pub fn sync_status(state: &State) -> Result<SharedStatus, StateError> {
     let current = SharedFiles::read(dir)?;
     let config = fs::read(native_config_path(dir))?;
     let mods = fs::read(native_mod_data_path(dir))?;
+    let (cache_changed, shared_cache_exists) = state.store.shared_cache_status()?;
     Ok(SharedStatus {
         config_changed: current.config.as_deref() != Some(config.as_slice()),
         mod_data_changed: current.mod_data.as_deref() != Some(mods.as_slice()),
         shared_config_exists: current.config.is_some(),
         shared_mod_data_exists: current.mod_data.is_some(),
+        cache_changed,
+        shared_cache_exists,
     })
 }
 
@@ -362,24 +531,51 @@ fn unique_name<T>(name: &str, existing: &BTreeMap<String, T>) -> String {
 
 fn merge_copies(native: &ModData_v0_1_0, bytes: &[u8]) -> Result<ModData_v0_1_0, StateError> {
     let (decoded, _) = migration::decode(bytes)?;
-    // Re-project and decode to generate independent IDs and avoid copying native
-    // metadata or Lua scripts from an untrusted shared file.
-    let projected = serde_json::to_vec(&legacy_import_projection(&decoded)?)
-        .context(CfgSerializationFailedSnafu)?;
-    let (decoded, _) = migration::decode(&projected)?;
     let VersionAnnotatedModData::V0_3_0(imported) = decoded else {
         return Err(validation::invalid("Unexpected imported mod data version"));
     };
     let mut merged = native.clone();
     let mut group_names = BTreeMap::new();
-    for (name, group) in imported.groups {
+    let mut member_ids = BTreeMap::new();
+    for (name, mut group) in imported.groups {
         let new_name = unique_name(&name, &merged.groups);
+        let mut ids = BTreeMap::new();
+        group.id = new_id();
+        for member in &mut group.mods {
+            let old = member.member_id.clone();
+            *member = member.duplicate();
+            if let (Some(old), Some(new)) = (old, member.member_id.clone())
+                && ids.insert(old, new).is_some()
+            {
+                return Err(validation::invalid(
+                    "Imported group contains ambiguous member IDs",
+                ));
+            }
+        }
+        member_ids.insert(name.clone(), ids);
         group_names.insert(name, new_name.clone());
         merged.groups.insert(new_name, group);
     }
-    for (name, mut profile) in imported.profiles {
+    for (name, profile) in imported.profiles {
+        let mut profile = profile.duplicate();
         for row in &mut profile.mods {
-            if let ModOrGroup::Group { group_name, .. } = row {
+            if let ModOrGroup::Group {
+                group_name,
+                member_overrides,
+                ..
+            } = row
+            {
+                let ids = member_ids
+                    .get(group_name)
+                    .ok_or_else(|| validation::invalid("Imported group missing"))?;
+                let mut mapped = BTreeMap::new();
+                for (id, enabled) in &member_overrides.0 {
+                    let new = ids
+                        .get(id)
+                        .ok_or_else(|| validation::invalid("Imported member missing"))?;
+                    mapped.insert(new.clone(), *enabled);
+                }
+                member_overrides.0 = mapped;
                 *group_name = group_names
                     .get(group_name)
                     .ok_or_else(|| validation::invalid("Imported group missing"))?
@@ -389,6 +585,7 @@ fn merge_copies(native: &ModData_v0_1_0, bytes: &[u8]) -> Result<ModData_v0_1_0,
         let new_name = unique_name(&name, &merged.profiles);
         merged.profiles.insert(new_name, profile);
     }
+    // Global Bitfix scripts and native active profile are intentionally unchanged.
     validation::validate_links(&merged)?;
     validation::validate_ids(&serde_json::to_value(&merged).context(CfgSerializationFailedSnafu)?)?;
     Ok(merged)
@@ -396,7 +593,12 @@ fn merge_copies(native: &ModData_v0_1_0, bytes: &[u8]) -> Result<ModData_v0_1_0,
 
 /// Import copies, not replacements. Existing profiles, groups, and settings are untouched.
 pub fn import_profiles(state: &mut State) -> Result<(), StateError> {
-    let bytes = fs::read(state.dirs.config_dir.join(SHARED_MOD_DATA))?;
+    let path = state.dirs.config_dir.join(SHARED_MOD_DATA);
+    import_profiles_from(state, &path)
+}
+
+pub fn import_profiles_from(state: &mut State, path: &Path) -> Result<(), StateError> {
+    let bytes = fs::read(path)?;
     let merged = merge_copies(&state.mod_data, &bytes)?;
     let previous = (**state.mod_data).clone();
     **state.mod_data = merged;
@@ -410,6 +612,7 @@ pub fn import_profiles(state: &mut State) -> Result<(), StateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn dual_config_baseline_distinguishes_changes_from_formatting() {
@@ -474,13 +677,23 @@ mod tests {
     }
 
     #[test]
-    fn dual_config_legacy_import_projection_remains_decodable() {
+    fn dual_config_import_preserves_metadata_and_remaps_member_ids() {
         let native = ModData_v0_1_0::default();
-        let projected = legacy_import_projection(&native).unwrap();
-        assert_eq!(projected["version"], "0.1.0");
-        assert!(projected.get("bitfix_scripts").is_none());
-        assert!(projected["profiles"]["default"].get("id").is_none());
-        assert!(migration::decode(&serde_json::to_vec(&projected).unwrap()).is_ok());
+        let shared = br#"{"version":"0.2.0","active_profile":"P","profiles":{"P":{"mods":[{"group_name":"G","enabled":true,"member_overrides":{"member":false}}]}},"groups":{"G":{"description":"group help","tint_color":"red","mods":[{"spec":{"url":"a"},"description":"mod help","required":false,"member_id":"member","enabled":true}]}}}"#;
+        let merged = merge_copies(&native, shared).unwrap();
+        let group = &merged.groups["G (shared import)"];
+        assert_eq!(group.description.as_deref(), Some("group help"));
+        assert_eq!(group.tint_color.as_deref(), Some("red"));
+        assert_eq!(group.mods[0].description.as_deref(), Some("mod help"));
+        assert_ne!(group.mods[0].member_id.as_deref(), Some("member"));
+        let ModOrGroup::Group {
+            member_overrides, ..
+        } = &merged.profiles["P (shared import)"].mods[0]
+        else {
+            panic!("expected group");
+        };
+        assert!(!member_overrides.enabled(&group.mods[0]));
+        assert_eq!(merged.active_profile, native.active_profile);
     }
 
     fn backup_contains(dir: &Path, name: &str, expected: &[u8]) -> bool {
@@ -661,7 +874,7 @@ mod tests {
         fs::write(root.join(SHARED_CONFIG), br#"{"version":"0.0.0"}"#).unwrap();
         fs::write(
             root.join(SHARED_MOD_DATA),
-            serde_json::to_vec(&legacy_import_projection(&native_mods).unwrap()).unwrap(),
+            br#"{"version":"0.1.0","active_profile":"default","profiles":{"default":{"mods":[]}},"groups":{}}"#,
         )
         .unwrap();
         let mut baseline = SharedFiles::read(root).unwrap().baseline();
@@ -698,5 +911,184 @@ mod tests {
         assert_eq!(fs::read(root.join(SHARED_CONFIG)).unwrap(), b"keep me");
         drop(config);
         assert_eq!(fs::read(root.join(SHARED_CONFIG)).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn dual_config_recovers_corrupt_baseline_and_preserves_external_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        ensure_baseline(root).unwrap();
+        let config =
+            ConfigWrapper::new(native_config_path(root), VersionAnnotatedConfig::default())
+                .with_shared_writer(mirror_config);
+        config.save().unwrap();
+        fs::write(root.join(BASELINE), b"corrupt baseline").unwrap();
+        fs::write(root.join(SHARED_CONFIG), b"external settings").unwrap();
+        config.save_with_shared_result().unwrap().unwrap();
+        assert!(backup_contains(root, BASELINE, b"corrupt baseline"));
+        assert!(backup_contains(root, SHARED_CONFIG, b"external settings"));
+        assert_eq!(
+            fs::read(root.join(SHARED_CONFIG)).unwrap(),
+            fs::read(native_config_path(root)).unwrap()
+        );
+        fs::write(root.join(BASELINE), br#"{"version":999}"#).unwrap();
+        fs::write(root.join(SHARED_CONFIG), b"keep future").unwrap();
+        assert!(config.save_with_shared_result().unwrap().is_err());
+        assert_eq!(fs::read(root.join(SHARED_CONFIG)).unwrap(), b"keep future");
+    }
+
+    #[test]
+    fn dual_config_pending_publication_is_not_external_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        ensure_baseline(root).unwrap();
+        let mut cfg =
+            ConfigWrapper::new(native_config_path(root), VersionAnnotatedConfig::default())
+                .with_shared_writer(mirror_config);
+        cfg.save().unwrap();
+        let mut baseline = mirror_baseline(root).unwrap();
+        cfg.bitfix_enabled = true;
+        let bytes = serde_json::to_vec_pretty(&*cfg).unwrap();
+        baseline.pending_config = Some(digest(&bytes));
+        config::write_atomic(&root.join(BASELINE), &baseline).unwrap();
+        fs::write(root.join(SHARED_CONFIG), bytes).unwrap();
+        cfg.show_startup_console = true;
+        cfg.save_with_shared_result().unwrap().unwrap();
+        assert!(!root.join("mintfixed-compatibility-backups").exists());
+        assert!(mirror_baseline(root).unwrap().pending_config.is_none());
+    }
+
+    #[test]
+    fn dual_config_resume_first_creation_without_reloading_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cfg = VersionAnnotatedConfig::default();
+        let mods = VersionAnnotatedModData::default();
+        let snapshot = Initialization {
+            version: 1,
+            config: serde_json::to_vec_pretty(&cfg).unwrap(),
+            mod_data: serde_json::to_vec_pretty(&mods).unwrap(),
+        };
+        create_native(&root.join(INITIALIZING), &snapshot).unwrap();
+        write_bytes(&native_config_path(root), &snapshot.config, false).unwrap();
+        fs::write(root.join(SHARED_MOD_DATA), b"external change").unwrap();
+        resume_initialization(root).unwrap();
+        assert_eq!(
+            fs::read(native_mod_data_path(root)).unwrap(),
+            snapshot.mod_data
+        );
+        assert!(!root.join(INITIALIZING).exists());
+    }
+
+    #[test]
+    fn dual_config_backup_failure_blocks_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        ensure_baseline(root).unwrap();
+        let cfg = ConfigWrapper::new(native_config_path(root), VersionAnnotatedConfig::default())
+            .with_shared_writer(mirror_config);
+        cfg.save().unwrap();
+        fs::write(
+            root.join("mintfixed-compatibility-backups"),
+            b"not a directory",
+        )
+        .unwrap();
+        fs::write(root.join(SHARED_CONFIG), b"external").unwrap();
+        assert!(cfg.save_with_shared_result().unwrap().is_err());
+        assert_eq!(fs::read(root.join(SHARED_CONFIG)).unwrap(), b"external");
+    }
+
+    #[test]
+    fn dual_config_import_backup_preserves_existing_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = State::init(Dirs::from_path(dir.path()).unwrap()).unwrap();
+        let root = state.dirs.config_dir.clone();
+        let native_id = state.mod_data.profiles["default"].id.clone();
+        let mut external = VersionAnnotatedModData::default();
+        external
+            .profiles
+            .insert("External".into(), Default::default());
+        let bytes = serde_json::to_vec(&external).unwrap();
+        fs::write(root.join(SHARED_MOD_DATA), &bytes).unwrap();
+        export(&state).unwrap();
+        let backup = fs::read_dir(root.join("mintfixed-compatibility-backups"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join(SHARED_MOD_DATA))
+            .find(|path| fs::read(path).is_ok_and(|data| data == bytes))
+            .unwrap();
+        import_profiles_from(&mut state, &backup).unwrap();
+        assert_eq!(state.mod_data.profiles["default"].id, native_id);
+        assert!(
+            state
+                .mod_data
+                .profiles
+                .contains_key("External (shared import)")
+        );
+        assert!(!state.mod_data.profiles.contains_key("External"));
+        assert!(!sync_status(&state).unwrap().changed());
+        assert_eq!(fs::read(backup).unwrap(), bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dual_config_backup_permissions_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        archive(
+            dir.path(),
+            &SharedFiles {
+                config: Some(b"secret".to_vec()),
+                mod_data: None,
+            },
+        )
+        .unwrap();
+        let backup = fs::read_dir(dir.path().join("mintfixed-compatibility-backups"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(
+            fs::metadata(&backup).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert_eq!(
+            fs::metadata(backup.join(SHARED_CONFIG))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+    }
+
+    #[test]
+    fn dual_config_backup_retention_keeps_recent_snapshot_and_unrelated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let backups = root.join("mintfixed-compatibility-backups");
+        fs::create_dir_all(backups.join("export-unrelated")).unwrap();
+        fs::write(backups.join("export-unrelated/notes.txt"), b"keep").unwrap();
+        for n in 0..(BACKUP_LIMIT + 2) {
+            archive(
+                root,
+                &SharedFiles {
+                    config: Some(n.to_string().into_bytes()),
+                    mod_data: None,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), BACKUP_LIMIT + 1);
+        assert!(backup_contains(
+            root,
+            SHARED_CONFIG,
+            (BACKUP_LIMIT + 1).to_string().as_bytes()
+        ));
+        assert_eq!(
+            fs::read(backups.join("export-unrelated/notes.txt")).unwrap(),
+            b"keep"
+        );
     }
 }

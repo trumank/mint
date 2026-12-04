@@ -134,6 +134,13 @@ pub enum CacheError {
 pub(crate) fn read_cache_metadata_or_default(
     cache_metadata_path: &PathBuf,
 ) -> Result<VersionAnnotatedCache, CacheError> {
+    read_cache_metadata(cache_metadata_path, true)
+}
+
+pub(in crate::providers) fn read_cache_metadata(
+    cache_metadata_path: &PathBuf,
+    allow_missing: bool,
+) -> Result<VersionAnnotatedCache, CacheError> {
     let cache: MaybeVersionedCache = match fs::read(cache_metadata_path) {
         Ok(buf) => {
             let mut dyn_value = match serde_json::from_slice::<serde_json::Value>(&buf) {
@@ -152,6 +159,12 @@ pub(crate) fn read_cache_metadata_or_default(
                 });
             };
             let version = obj_map.remove("version");
+            if !allow_missing && version.is_none() {
+                return Err(CacheError::DeserializeJsonFailed {
+                    source: None,
+                    reason: "native cache is missing its version",
+                });
+            }
             if version.as_ref().is_some_and(|value| !value.is_string()) {
                 return Err(CacheError::DeserializeJsonFailed {
                     source: None,
@@ -194,7 +207,9 @@ pub(crate) fn read_cache_metadata_or_default(
                 }
             }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => MaybeVersionedCache::default(),
+        Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => {
+            MaybeVersionedCache::default()
+        }
         Err(e) => Err(e).context(CacheJsonReadFailedSnafu {
             search_path: cache_metadata_path.to_owned(),
         })?,

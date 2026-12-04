@@ -43,6 +43,7 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) {
         .unwrap_or_else(|| read_status(&app.state));
     let mut retry = false;
     let mut import = false;
+    let mut import_backup = false;
     let busy = app.install_state.integrate_rid.is_some()
         || app.install_state.update_rid.is_some()
         || app.resolve_state.resolve_mod_rid.is_some()
@@ -68,6 +69,7 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) {
                     }
                     ui.label(format!("config.json: {}", if !s.shared_config_exists { "missing" } else if s.config_changed { "different" } else { "synchronized" }));
                     ui.label(format!("mod_data.json: {}", if !s.shared_mod_data_exists { "missing" } else if s.mod_data_changed { "different" } else { "synchronized" }));
+                    ui.label(format!("cache.json: {}", if !s.shared_cache_exists { "missing" } else if s.cache_changed { "different" } else { "synchronized" }));
                 }
                 Err(error) => { ui.colored_label(ui.visuals().error_fg_color, format!("Cannot inspect shared configuration: {error}")); }
             }
@@ -78,9 +80,12 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) {
                 retry = true;
             }
             ui.separator();
-            ui.label("Optionally import portable profile copies from a shared file before the next save. Native-only metadata is not imported and no existing profile is replaced.");
+            ui.label("Import independent profile and group copies with their metadata. Existing profiles, settings and global Bitfix scripts are unchanged.");
             if ui.add_enabled(!busy && status.as_ref().is_ok_and(|s| s.shared_mod_data_exists && s.mod_data_changed), crate::gui::mint_text_button("Import profile copies")).clicked() {
                 import = true;
+            }
+            if ui.add_enabled(!busy, crate::gui::mint_text_button("Import profiles from backup…")).clicked() {
+                import_backup = true;
             }
             if ui.button("Open backups").clicked() {
                 let root = app.state.dirs.config_dir.join("mintfixed-compatibility-backups");
@@ -88,10 +93,28 @@ pub(in crate::gui) fn show(app: &mut App, ctx: &egui::Context) {
                     LastAction::queue_failure(ctx, format!("Could not open configuration backups: {error}"));
                 }
             }
-            ui.label("Shared files are exact native copies, including mod.io credentials. Other managers may not support this format. Close other managers before using Mintfixed.");
+            ui.label("Shared files and configuration backups may contain mod.io credentials. Up to 50 configuration backups are kept; the cache keeps one external snapshot. Shared files are exact native copies. Other managers may not support this format. Close other managers before using Mintfixed.");
         });
-    if import {
-        match compatibility::import_profiles(&mut app.state) {
+    let backup_path = if import_backup {
+        rfd::FileDialog::new()
+            .set_directory(
+                app.state
+                    .dirs
+                    .config_dir
+                    .join("mintfixed-compatibility-backups"),
+            )
+            .add_filter("Mod data JSON", &["json"])
+            .pick_file()
+    } else {
+        None
+    };
+    if import || backup_path.is_some() {
+        let result = if let Some(path) = backup_path {
+            compatibility::import_profiles_from(&mut app.state, &path)
+        } else {
+            compatibility::import_profiles(&mut app.state)
+        };
+        match result {
             Ok(()) => {
                 app.profile_issues.clear();
                 app.status_state.last_action = Some(LastAction::success(

@@ -62,7 +62,7 @@ impl<C: ConfigTrait> ConfigWrapper<C> {
         Ok(())
     }
 
-    pub(super) fn save_with_shared_result(&self) -> Result<Result<(), StateError>, StateError> {
+    pub(crate) fn save_with_shared_result(&self) -> Result<Result<(), StateError>, StateError> {
         if let Some(final_path) = &self.path {
             write_atomic(final_path, &self.config).map_err(|source| {
                 StateError::CfgWriteAtPathFailed {

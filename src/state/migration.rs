@@ -74,6 +74,7 @@ fn backup(source: &Path, bytes: &[u8]) -> Result<(), StateError> {
     Err(invalid("too many distinct migration backups"))
 }
 
+#[cfg(test)]
 pub(super) fn load(path: &Path, legacy_path: &Path) -> Result<VersionAnnotatedModData, StateError> {
     let (source, bytes) = match fs::read(path) {
         Ok(bytes) => (path, bytes),
@@ -91,6 +92,17 @@ pub(super) fn load(path: &Path, legacy_path: &Path) -> Result<VersionAnnotatedMo
         backup(source, &bytes)?;
         config::write_atomic(path, &data)?;
         // Keep profiles.json intact. Once mod_data.json exists it takes precedence.
+    }
+    Ok(data)
+}
+
+/// Native reads must never turn a disappearing file into default state.
+pub(super) fn load_existing(path: &Path) -> Result<VersionAnnotatedModData, StateError> {
+    let bytes = fs::read(path)?;
+    let (data, migrated) = decode(&bytes)?;
+    if migrated {
+        backup(path, &bytes)?;
+        config::write_atomic(path, &data)?;
     }
     Ok(data)
 }

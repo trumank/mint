@@ -27,6 +27,7 @@ impl State {
         let shared_config = dirs.config_dir.join("config.json");
         let shared_mod_data = dirs.config_dir.join("mod_data.json");
         let legacy_mod_profiles_path = dirs.config_dir.join("profiles.json");
+        compatibility::resume_initialization(&dirs.config_dir)?;
         let has_config = config_path.try_exists()?;
         let has_mod_data = mod_data_path.try_exists()?;
         // A missing native file after initialization is data loss, not a fresh install.
@@ -35,11 +36,11 @@ impl State {
                 "Native Mintfixed configuration is missing; restore it from a backup before starting",
             ));
         }
-        let config = read_config_or_default(if has_config {
-            &config_path
+        let config = if has_config {
+            read_config(&config_path, false)?
         } else {
-            &shared_config
-        })?;
+            read_config(&shared_config, true)?
+        };
         let fallback = if shared_mod_data.try_exists()? {
             shared_mod_data
         } else {
@@ -48,7 +49,7 @@ impl State {
         let fresh = !has_mod_data && !fallback.try_exists()?;
         let mut mod_data = if has_mod_data {
             // Never fall back to another manager's data once native state exists.
-            read_mod_data_or_default(&mod_data_path, mod_data_path.clone())?
+            migration::load_existing(&mod_data_path)?
         } else if fresh {
             VersionAnnotatedModData::default()
         } else {
@@ -65,13 +66,15 @@ impl State {
         }
         // Validate both sources before creating the native files. Shared files are
         // never migration destinations and remain available to other managers.
+        if has_config != has_mod_data {
+            return Err(validation::invalid(
+                "Only one native configuration file exists; restore the missing file before starting",
+            ));
+        }
         if !has_config {
-            compatibility::create_native(&config_path, &config)?;
+            compatibility::begin_initialization(&dirs.config_dir, &config, &mod_data)?;
         }
-        if !has_mod_data {
-            compatibility::create_native(&mod_data_path, &mod_data)?;
-        }
-        compatibility::initialize_baseline(&dirs.config_dir)?;
+        compatibility::ensure_baseline(&dirs.config_dir)?;
         if recover_sync {
             match compatibility::status(&dirs.config_dir) {
                 Ok(status) if status.changed() => tracing::warn!(
@@ -120,33 +123,60 @@ impl State {
     }
 }
 
-fn read_config_or_default(config_path: &PathBuf) -> Result<VersionAnnotatedConfig, StateError> {
-    Ok(match fs::read(config_path) {
-        Ok(buf) => {
-            let config = serde_json::from_slice::<MaybeVersionedConfig>(&buf)
-                .context(CfgDeserializationFailedSnafu)?;
-            match config {
-                MaybeVersionedConfig::Versioned(v) => match v {
-                    VersionAnnotatedConfig::V0_0_0(v) => VersionAnnotatedConfig::V0_0_0(v),
-                    VersionAnnotatedConfig::Unsupported => UnsupportedCfgVersionSnafu.fail()?,
-                },
-                MaybeVersionedConfig::Legacy(legacy) => {
-                    VersionAnnotatedConfig::V0_0_0(Config_v0_0_0 {
-                        provider_parameters: legacy.provider_parameters,
-                        drg_pak_path: legacy.drg_pak_path,
-                        ..Default::default()
-                    })
-                }
+fn read_config(
+    config_path: &PathBuf,
+    allow_missing: bool,
+) -> Result<VersionAnnotatedConfig, StateError> {
+    let buf = match fs::read(config_path) {
+        Ok(buf) => buf,
+        Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(VersionAnnotatedConfig::default());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let value: serde_json::Value =
+        serde_json::from_slice(&buf).context(CfgDeserializationFailedSnafu)?;
+    let object = value
+        .as_object()
+        .ok_or_else(|| validation::invalid("Configuration must be a JSON object"))?;
+    match object.get("version") {
+        Some(serde_json::Value::String(version))
+            if matches!(version.as_str(), "0.0.0" | "0.1.0") =>
+        {
+            match serde_json::from_slice::<VersionAnnotatedConfig>(&buf)
+                .context(CfgDeserializationFailedSnafu)?
+            {
+                VersionAnnotatedConfig::V0_0_0(v) => Ok(VersionAnnotatedConfig::V0_0_0(v)),
+                VersionAnnotatedConfig::Unsupported => UnsupportedCfgVersionSnafu.fail(),
             }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => VersionAnnotatedConfig::default(),
-        Err(e) => Err(e)?,
-    })
+        None if allow_missing => Ok(VersionAnnotatedConfig::V0_0_0(
+            serde_json::from_slice::<Config_v0_0_0>(&buf).context(CfgDeserializationFailedSnafu)?,
+        )),
+        _ => UnsupportedCfgVersionSnafu.fail(),
+    }
 }
 
-fn read_mod_data_or_default(
-    mod_data_path: &std::path::Path,
-    legacy_mod_profiles_path: PathBuf,
-) -> Result<VersionAnnotatedModData, StateError> {
-    migration::load(mod_data_path, &legacy_mod_profiles_path)
+#[cfg(test)]
+mod mirror_loading_tests {
+    use super::*;
+
+    #[test]
+    fn dual_config_strict_native_read_never_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.json");
+        assert!(read_config(&path, false).is_err());
+        assert!(read_config(&path, true).is_ok());
+        for bytes in [
+            br#"{"version":null}"#.as_slice(),
+            br#"{"version":"99.0.0"}"#,
+            b"invalid",
+        ] {
+            fs::write(&path, bytes).unwrap();
+            assert!(read_config(&path, false).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+        fs::remove_file(&path).unwrap();
+        assert!(migration::load_existing(&path).is_err());
+    }
 }

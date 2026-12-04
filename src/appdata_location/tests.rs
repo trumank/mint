@@ -746,3 +746,47 @@ fn legacy_marker_with_wrong_expected_identity_is_preserved() {
     assert!(legacy.is_file());
     assert!(!path.join(IDENTITY_NAME).exists());
 }
+
+#[test]
+fn dual_config_and_cache_relocation_round_trip_preserves_mirrors_and_backups() {
+    let (root, mut dirs, anchor, target) = setup();
+    activate_at(&mut dirs, &anchor).unwrap();
+    let paths = [
+        (0, "config.json"),
+        (0, "mintfixed-config.json"),
+        (0, "mod_data.json"),
+        (0, "mintfixed-mod_data.json"),
+        (0, "mintfixed-compatibility.json"),
+        (
+            0,
+            "mintfixed-compatibility-backups/export-test/mod_data.json",
+        ),
+        (1, "cache.json"),
+        (1, "mintfixed-cache.json"),
+        (1, "mintfixed-cache-sync.json"),
+        (1, "mintfixed-cache-external.bak"),
+    ];
+    for (index, name) in paths {
+        let path = raw_paths(&dirs)[index].join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name.as_bytes()).unwrap();
+    }
+    schedule_at(&anchor, &dirs, Destination::Custom(target)).unwrap();
+    let mut dirs = Dirs::from_path(root.path().join("default")).unwrap();
+    activate_at(&mut dirs, &anchor).unwrap();
+    for (index, name) in paths {
+        assert_eq!(
+            fs::read(raw_paths(&dirs)[index].join(name)).unwrap(),
+            name.as_bytes()
+        );
+    }
+    schedule_at(&anchor, &dirs, Destination::Default).unwrap();
+    let mut dirs = Dirs::from_path(root.path().join("default")).unwrap();
+    activate_at(&mut dirs, &anchor).unwrap();
+    for (index, name) in paths {
+        assert_eq!(
+            fs::read(raw_paths(&dirs)[index].join(name)).unwrap(),
+            name.as_bytes()
+        );
+    }
+}

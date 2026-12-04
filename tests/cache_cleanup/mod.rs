@@ -454,3 +454,19 @@ fn dual_cache_exact_upgrade_replaces_old_projection_without_spurious_backup() {
     assert_eq!(fs::read(&backup).ok(), before);
     drop(reopened);
 }
+
+#[test]
+fn dual_cache_explicit_status_and_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = mint::state::State::init(mint::Dirs::from_path(dir.path()).unwrap()).unwrap();
+    let shared = state.dirs.cache_dir.join("cache.json");
+    fs::remove_file(&shared).unwrap();
+    let status = mint::state::compatibility::sync_status(&state).unwrap();
+    assert!(status.changed());
+    assert!(status.cache_changed);
+    assert!(!status.shared_cache_exists);
+    mint::state::compatibility::export(&state).unwrap();
+    let status = mint::state::compatibility::sync_status(&state).unwrap();
+    assert!(!status.changed());
+    assert!(status.shared_cache_exists);
+}
