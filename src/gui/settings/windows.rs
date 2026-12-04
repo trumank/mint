@@ -602,6 +602,7 @@ fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
                 let reporter = bin.join("mintfixed-bpcrash");
                 path_menu_entry(ui, "FSD.log", &logs.join("FSD.log"), false);
                 path_menu_entry(ui, "mint_hook.log", &bin.join("mint_hook.log"), false);
+                path_menu_entry(ui, "bitfix.txt", &bin.join("bitfix.txt"), false);
                 path_menu_entry(
                     ui,
                     "bpcrash-loader.log",
