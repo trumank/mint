@@ -110,7 +110,7 @@ fn self_tests_are_ignored_and_latest_crash_is_shown() {
     let seen = temp.path().join("ack.txt");
     let latest = find_latest_unseen_report(&reports, &seen).unwrap();
     assert!(latest.name.contains("115333"));
-    assert_eq!(latest.detail.as_deref(), Some("missing parent"));
+    assert_eq!(latest.info.detail.as_deref(), Some("missing parent"));
     assert_eq!(latest.timestamp, "2026-11-07 11:53:33");
 }
 
@@ -164,7 +164,7 @@ fn newest_crash_behind_self_tests_is_found() {
     let seen = temp.path().join("ack.txt");
     let latest = find_latest_unseen_report(&reports, &seen).unwrap();
     assert!(latest.name.contains("235903"));
-    assert_eq!(latest.detail.as_deref(), Some("newest crash"));
+    assert_eq!(latest.info.detail.as_deref(), Some("newest crash"));
 }
 
 #[test]
@@ -208,10 +208,9 @@ reason  : crash
         seen_file: dir.path().join("seen"),
         name: String::new(),
         timestamp: String::new(),
-        detail: None,
         attribution: read_mod_attribution(&path),
         bitfix: read_bitfix(&path),
-        info: ReportInfo::default(),
+        info: parse_report_info(&std::fs::read_to_string(&path).unwrap()),
         open_error: None,
     };
     assert!(crash.bitfix.is_empty());
@@ -346,4 +345,72 @@ fn partial_verdict_is_not_published_and_later_read_recovers() {
         ModAttribution::Candidates(vec!["Example".into()])
     );
     assert_eq!(info.compatibility.len(), 1);
+}
+
+#[test]
+fn crash_detail_prefers_assertion_then_native_code_then_reason() {
+    let header = "=== BPCrashHandler report ===\nreason  : first-chance exception #1\n";
+    let native = format!(
+        "{header}--- native context ---\ncode    : 0xC0000005 ACCESS_VIOLATION\naccess  : read at 0x0000000000000000\n"
+    );
+    assert_eq!(
+        parse_crash_detail(&native).as_deref(),
+        Some("0xC0000005 ACCESS_VIOLATION\nAccess: read at 0x0000000000000000")
+    );
+    let assertion = format!("{native}assert  : Required Blueprint missing\n");
+    assert_eq!(
+        parse_crash_detail(&assertion).as_deref(),
+        Some("Required Blueprint missing")
+    );
+    assert_eq!(
+        parse_crash_detail(header).as_deref(),
+        Some("first-chance exception #1")
+    );
+    assert_eq!(
+        parse_crash_detail(&format!(
+            "{header}--- native context ---\ncode : 0xC000001D ILLEGAL_INSTRUCTION\nassert : \n"
+        ))
+        .as_deref(),
+        Some("0xC000001D ILLEGAL_INSTRUCTION")
+    );
+    assert_eq!(
+        parse_crash_detail(&format!(
+            "{native}--- other section ---\nassert : not a native assertion\ncode : fake\n"
+        )),
+        parse_crash_detail(&native)
+    );
+    assert_eq!(parse_crash_detail("code : fake"), None);
+}
+
+#[test]
+fn native_error_details_refresh_when_report_is_appended() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let name = "bpcrash_20261204_224829_1_03_t1.txt";
+    let path = dir.path().join(name);
+    let seen = dir.path().join("seen");
+    std::fs::write(
+        &path,
+        "=== BPCrashHandler report ===\nreason  : first-chance exception #1\n",
+    )
+    .unwrap();
+    let crash = find_latest_unseen_report(dir.path(), &seen).unwrap();
+    assert_eq!(
+        crash.info.detail.as_deref(),
+        Some("first-chance exception #1")
+    );
+    let mut watched = vec![(crash, report_stamp(&path))];
+    let mut events = Vec::new();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"--- native context ---\ncode : 0xC0000005 ACCESS_VIOLATION\n")
+        .unwrap();
+    refresh_attributions(&mut watched, |event| events.push(event));
+    assert!(matches!(
+        events.as_slice(),
+        [CrashEvent::Info(found, info)]
+            if found == &path && info.detail.as_deref() == Some("0xC0000005 ACCESS_VIOLATION")
+    ));
 }

@@ -37,7 +37,7 @@ fn watches_only_new_crashes_and_ignores_self_tests() {
     );
     let found = find_new_report(dir.path(), &seen, &mut known).unwrap();
     assert!(found.name.contains("110600"));
-    assert_eq!(found.detail.as_deref(), Some("test error"));
+    assert_eq!(found.info.detail.as_deref(), Some("test error"));
     assert!(find_new_report(dir.path(), &seen, &mut known).is_none());
 }
 

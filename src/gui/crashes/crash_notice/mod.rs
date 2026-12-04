@@ -27,6 +27,7 @@ enum ModAttribution {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ReportInfo {
     version: Option<String>,
+    detail: Option<String>,
     compatibility: Vec<String>,
 }
 
@@ -36,7 +37,6 @@ pub(in crate::gui) struct RecentCrash {
     seen_file: PathBuf,
     name: String,
     timestamp: String,
-    detail: Option<String>,
     attribution: ModAttribution,
     bitfix: Vec<String>,
     info: ReportInfo,
@@ -73,15 +73,9 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
             if !is_crash_report(&body) {
                 return None;
             }
-            let detail = body
-                .lines()
-                .find(|line| line.trim_start().starts_with("assert  :"))
-                .and_then(|line| line.split_once(':').map(|(_, s)| s.trim().to_owned()))
-                .filter(|line| !line.is_empty())
-                .unwrap_or_default();
-            Some((name, path, detail))
+            Some((name, path))
         });
-    let (name, path, detail) = latest?;
+    let (name, path) = latest?;
     // Full path disambiguates multiple DRG installations using the same appdata.
     let id = path.to_string_lossy();
     if std::fs::read_to_string(seen_file)
@@ -99,7 +93,6 @@ fn find_latest_unseen_report(reports_dir: &Path, seen_file: &Path) -> Option<Rec
         info,
         path,
         seen_file: seen_file.to_path_buf(),
-        detail: (!detail.is_empty()).then_some(detail),
         open_error: None,
     })
 }
@@ -117,10 +110,18 @@ fn read_attributions(path: &Path) -> (ModAttribution, Vec<String>, ReportInfo) {
         return (ModAttribution::Pending, Vec::new(), ReportInfo::default());
     }
     if bytes.len() as u64 > MAX_ATTRIBUTION_READ {
+        // Keep the basic error description even if attribution exceeds its size limit.
+        let header = String::from_utf8_lossy(&bytes[..MAX_REPORT_READ as usize]);
+        let complete = header
+            .rsplit_once('\n')
+            .map_or("", |(complete, _)| complete);
         return (
             ModAttribution::Unavailable,
             Vec::new(),
-            ReportInfo::default(),
+            ReportInfo {
+                detail: parse_crash_detail(complete),
+                ..ReportInfo::default()
+            },
         );
     }
     let body = String::from_utf8_lossy(&bytes);
@@ -133,10 +134,56 @@ fn read_attributions(path: &Path) -> (ModAttribution, Vec<String>, ReportInfo) {
     )
 }
 
+// Present the reporter's recorded error fields, without interpreting exception codes.
+// Assertions take precedence; native exception details and the header reason are fallbacks.
+fn parse_crash_detail(body: &str) -> Option<String> {
+    if !body.starts_with("=== BPCrashHandler report ===") {
+        return None;
+    }
+    let mut in_header = true;
+    let mut in_native = false;
+    let mut reason = None;
+    let mut code = None;
+    let mut access = None;
+    for line in body.lines().skip(1).map(str::trim) {
+        if line.starts_with("---") {
+            in_header = false;
+            in_native = line == "--- native context ---";
+            continue;
+        }
+        if !in_header && !in_native {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() {
+            continue;
+        }
+        match key.trim() {
+            // Older reports and fixtures may put the assertion before any section.
+            "assert" => return Some(value.to_owned()),
+            "reason" if in_header && reason.is_none() => reason = Some(value),
+            "code" if in_native && code.is_none() => code = Some(value),
+            "access" if in_native && access.is_none() => access = Some(value),
+            _ => {}
+        }
+    }
+    match (code, access) {
+        (Some(code), Some(access)) => Some(format!("{code}\nAccess: {access}")),
+        (Some(code), None) => Some(code.to_owned()),
+        (None, _) => reason.map(str::to_owned),
+    }
+}
+
 // Translate only the reporter's explicit verdicts. Do not infer a diagnosis from
 // package names, stack addresses or the current mod profile.
 fn parse_report_info(body: &str) -> ReportInfo {
-    let mut info = ReportInfo::default();
+    let mut info = ReportInfo {
+        detail: parse_crash_detail(body),
+        ..ReportInfo::default()
+    };
     if body.starts_with("=== BPCrashHandler report ===") {
         info.version = body
             .lines()
@@ -439,7 +486,7 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
             if let Some(version) = &crash.info.version {
                 ui.weak(format!("BP-Crash-Reporter: {version}"));
             }
-            if let Some(detail) = &crash.detail {
+            if let Some(detail) = &crash.info.detail {
                 ui.separator();
                 ui.label(egui::RichText::new("Error").strong());
                 ui.add(egui::Label::new(detail.as_str()).wrap());
@@ -831,14 +878,6 @@ fn find_new_report(
         {
             continue;
         }
-        let detail = text
-            .lines()
-            .find(|line| line.trim_start().starts_with("assert  :"))
-            .and_then(|line| {
-                line.split_once(':')
-                    .map(|(_, value)| value.trim().to_owned())
-            })
-            .filter(|value| !value.is_empty());
         let (attribution, bitfix, info) = read_attributions(&path);
         let report = RecentCrash {
             timestamp: format_report_timestamp(&name).unwrap_or_else(|| name.clone()),
@@ -848,7 +887,6 @@ fn find_new_report(
             info,
             path,
             seen_file: seen_file.to_path_buf(),
-            detail,
             open_error: None,
         };
         if newest
