@@ -104,7 +104,13 @@ unsafe fn patch() -> Result<()> {
     let meta_buf = pak.get("meta", &mut pak_reader)?;
     startup_checkpoint("Meta entry read");
     startup_checkpoint("Decoding mod metadata");
-    let meta: Meta = postcard::from_bytes(&meta_buf)?;
+    // postcard is positional, so a meta written before `Meta::bitfix` existed lacks its byte
+    // (a failed integration can pair a new hook with the old pak). Read it as bitfix off.
+    let meta: Meta = postcard::from_bytes(&meta_buf).or_else(|err| {
+        let mut padded = meta_buf.clone();
+        padded.push(0);
+        postcard::from_bytes(&padded).map_err(|_| err)
+    })?;
     startup_checkpoint("Mod metadata decoded");
 
     startup_checkpoint("Reading executable image");

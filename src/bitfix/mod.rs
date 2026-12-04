@@ -111,7 +111,7 @@ mod tests {
         let disabled = dir.join("hand.lua.disabled");
         fs::write(&disabled, "x").unwrap();
 
-        sync(&installation, &[("fix.lua", &src)]).unwrap();
+        assert!(sync(&installation, &[("fix.lua", &src)]).unwrap()); // Proxy active.
         assert_eq!(fs::read(bin.join(PROXY_NAME)).unwrap(), DLL);
         assert_eq!(
             fs::read_to_string(dir.join("fix.lua")).unwrap(),
@@ -135,14 +135,14 @@ mod tests {
         disable(&installation).unwrap(); // Idempotent.
 
         // An enabled reinstall restores the parked DLL for the hand-installed script.
-        sync(&installation, &[]).unwrap();
+        assert!(sync(&installation, &[]).unwrap());
         assert_eq!(fs::read(bin.join(PROXY_NAME)).unwrap(), DLL);
         assert!(!bin.join(DISABLED_PROXY_NAME).exists());
         sync(&installation, &[("fix.lua", &src)]).unwrap();
         assert!(dir.join("fix.lua").exists());
 
         fs::remove_file(dir.join("hand.lua")).unwrap();
-        sync(&installation, &[]).unwrap();
+        assert!(!sync(&installation, &[]).unwrap()); // Nothing left to run.
         assert!(!bin.join(PROXY_NAME).exists());
         assert!(bin.join(DISABLED_PROXY_NAME).exists());
         assert!(!dir.join(MANIFEST).exists());

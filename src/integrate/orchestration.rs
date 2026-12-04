@@ -128,15 +128,17 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     }
 
     // Resolve bitfix installation before building the replacement mod archive.
-    if config.bitfix_enabled {
+    // Whether its proxy ends up active goes into the meta: an active bitfix tags the lobby.
+    let bitfix_active = if config.bitfix_enabled {
         let bitfix_patches: Vec<_> = bitfix_patches
             .iter()
             .map(|(info, path)| (info.name.as_str(), path.as_path()))
             .collect();
-        crate::bitfix::sync(&installation, &bitfix_patches)?;
+        crate::bitfix::sync(&installation, &bitfix_patches)?
     } else {
         crate::bitfix::disable(&installation)?;
-    }
+        false
+    };
 
     #[cfg(feature = "hook")]
     {
@@ -161,7 +163,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
 
     // Keep the installed mods_P.pak when nothing that goes into it changed. Every mod file
     // is still hashed; a failure to hash only means the pak is rebuilt.
-    let meta = bundle_writer::meta_bytes(config, &mods);
+    let meta = bundle_writer::meta_bytes(config, bitfix_active, &mods);
     let key = match unchanged::key(&meta, path_pak.as_ref(), &mods) {
         Ok(key) => Some(key),
         Err(err) => {

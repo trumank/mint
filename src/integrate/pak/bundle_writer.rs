@@ -100,11 +100,14 @@ impl<W: Write + Seek> ModBundleWriter<W> {
     }
 }
 
-/// The pak's `meta` entry (read by the hook): MINT's version, the settings and the mod list.
-pub(super) fn meta_bytes(config: MetaConfig, mods: &[(ModInfo, PathBuf)]) -> Vec<u8> {
+/// The pak's `meta` entry (read by the hook): MINT's version, the settings, the mod list and
+/// whether bitfix is active. A mod without mod.io tags (a local or http file) is recorded as
+/// Sandbox, so it tags the lobby as modded.
+pub(super) fn meta_bytes(config: MetaConfig, bitfix: bool, mods: &[(ModInfo, PathBuf)]) -> Vec<u8> {
     let meta = Meta {
         version: mint_lib::built_info::version().into(),
         config,
+        bitfix,
         mods: mods
             .iter()
             .map(|(info, _)| MetaMod {
@@ -144,6 +147,66 @@ mod tests {
                 .as_str(),
             "FSD/Content/Game/BP_GameInstance.uasset"
         );
+    }
+
+    fn meta_for(mods: &[(Option<ApprovalStatus>, &str)], bitfix: bool) -> Meta {
+        use crate::providers::{ModResolution, ModSpecification};
+        use mint_lib::mod_info::{ModioTags, RequiredStatus};
+        let mods: Vec<_> = mods
+            .iter()
+            .map(|&(approval, url)| {
+                let info = ModInfo {
+                    provider: if approval.is_some() { "modio" } else { "file" },
+                    name: url.into(),
+                    spec: ModSpecification::new(url.into()),
+                    versions: vec![],
+                    resolution: ModResolution::resolvable(url.to_owned().into()),
+                    suggested_require: false,
+                    suggested_dependencies: vec![],
+                    modio_tags: approval.map(|approval_status| ModioTags {
+                        qol: false,
+                        gameplay: false,
+                        audio: false,
+                        visual: false,
+                        framework: false,
+                        versions: Default::default(),
+                        required_status: RequiredStatus::Optional,
+                        approval_status,
+                    }),
+                    modio_id: None,
+                };
+                (info, PathBuf::new())
+            })
+            .collect();
+        let config = MetaConfig {
+            bundled_crash_reporter: false,
+            bitfix_enabled: bitfix,
+        };
+        postcard::from_bytes(&meta_bytes(config, bitfix, &mods)).unwrap()
+    }
+
+    #[test]
+    fn meta_tags_the_lobby_only_past_verified_mod_io_mods() {
+        let verified = (
+            Some(ApprovalStatus::Verified),
+            "https://mod.io/g/drg/m/a#1/2",
+        );
+        assert!(!meta_for(&[verified], false).needs_modded_tag());
+        assert!(meta_for(&[verified], true).needs_modded_tag());
+        assert!(
+            meta_for(
+                &[
+                    verified,
+                    (Some(ApprovalStatus::Approved), "https://mod.io/g/drg/m/b")
+                ],
+                false
+            )
+            .needs_modded_tag()
+        );
+        // A local pak has no mod.io tags; it lands as Sandbox and tags the lobby.
+        let local = meta_for(&[verified, (None, "C:/mods/Local.pak")], false);
+        assert_eq!(local.mods[1].approval, ApprovalStatus::Sandbox);
+        assert!(local.needs_modded_tag());
     }
 
     #[test]
