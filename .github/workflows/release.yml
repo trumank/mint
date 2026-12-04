@@ -81,7 +81,10 @@ jobs:
         shell: bash
         run: |
           asset="${MINTFIXED_RELEASE_TAG}_linux_x86_64.zip"
-          zip -j "$asset" target/release/mint
+          zip -j "$asset" target/release/mint \
+            packaging/linux/mintfixed.desktop packaging/linux/install-desktop.sh \
+            packaging/linux/README-desktop.md \
+            assets/icons/mintfixed.png
           echo "RELEASE_ASSET=$asset" >> "$GITHUB_ENV"
 
       - name: Upload executable to the existing published release

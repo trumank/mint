@@ -84,12 +84,15 @@ package_linux() {
     local archive="$stage/$name.tar.gz"
     cp "$binary" "$raw"
     # Unlike a Windows-created ZIP, tar retains the Linux executable bit.
-    tar -czf "$archive" --transform="s|^mint$|$name|" -C "$(dirname "$binary")" mint
+    tar -czf "$archive" --transform="s|^mint$|$name|" \
+        -C "$(dirname "$binary")" mint \
+        -C "$repo/packaging/linux" mintfixed.desktop install-desktop.sh README-desktop.md \
+        -C "$repo/assets/icons" mintfixed.png
     if [[ ! -s "$raw" || ! -s "$archive" ]]; then
         echo "Linux packaging failed for: $name" >&2
         exit 1
     fi
-    if [[ "$(tar -tzf "$archive")" != "$name" ]]; then
+    if [[ "$(tar -tzf "$archive" | LC_ALL=C sort)" != "$(printf '%s\n' "$name" mintfixed.desktop install-desktop.sh README-desktop.md mintfixed.png | LC_ALL=C sort)" ]]; then
         echo "Unexpected Linux archive contents: $archive" >&2
         exit 1
     fi
