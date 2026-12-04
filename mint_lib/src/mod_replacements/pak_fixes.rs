@@ -351,15 +351,28 @@ mod tests {
     }
 
     #[test]
-    fn experimental_rules_are_separate_and_never_dependency_alternatives() {
+    fn season_seven_rules_are_release_and_never_dependency_alternatives() {
+        for name in [
+            "Season Challenges Fix",
+            "Vanity Eraser Fix",
+            "All Campaigns List",
+        ] {
+            assert_eq!(rule(name).branch, GameBranch::Release);
+        }
         let rule = rule("Season Challenges Fix");
-        assert_eq!(rule.branch, GameBranch::Experimental);
         assert_eq!(rule.action, PakFixAction::Replace);
         assert!(!crate::mod_replacements::satisfies_alternative(
             &spec(&rule.replacement),
             &spec(rule.original.as_deref().unwrap())
         ));
         let mut invalid = rule.clone();
+        invalid.branch = GameBranch::Experimental;
+        assert!(validate(std::slice::from_ref(&invalid)).is_err());
+        invalid.replacement = invalid.replacement.replace(
+            "/SeasonChallengesFix_P.pak",
+            "/experimental/SeasonChallengesFix_P.pak",
+        );
+        assert!(validate(std::slice::from_ref(&invalid)).is_ok());
         invalid.branch = GameBranch::Release;
         assert!(validate(&[invalid]).is_err());
     }

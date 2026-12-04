@@ -110,6 +110,29 @@ pub(super) fn version(
         if url == rule.replacement || url == format!("{RAW}{commit}/{path}") {
             return Some(FixVersion::Current);
         }
+        // Recognize the previous shipped snapshot, including the three PAKs
+        // that moved out of experimental/ without changing their bytes.
+        if commit == "1f6c60af107a2c799fbeb195033d8b92744c7a31" {
+            const PREVIOUS: &str = "2f85916a331dbd5bfcdb4c63bbd1995b1cb7af35";
+            let old_path = match path {
+                "SeasonChallengesFix_P.pak"
+                | "VanityEraserFix_P.pak"
+                | "AllCampaignsList_P.pak" => format!("experimental/{path}"),
+                _ => path.to_owned(),
+            };
+            if url == format!("{ROOT}{PREVIOUS}/{old_path}")
+                || url == format!("{RAW}{PREVIOUS}/{old_path}")
+            {
+                return Some(if path == "CombinedPresetsFix_P.pak" {
+                    FixVersion::Previous
+                } else {
+                    FixVersion::Current
+                });
+            }
+            if url == format!("{ROOT}main/{old_path}") || url == format!("{RAW}main/{old_path}") {
+                return Some(FixVersion::UnverifiedLegacyUrl);
+            }
+        }
         if url == format!("{ROOT}main/{path}") || url == format!("{RAW}main/{path}") {
             return Some(FixVersion::UnverifiedLegacyUrl);
         }
@@ -201,6 +224,40 @@ mod tests {
             Some(FixVersion::Current)
         );
     }
+    #[test]
+    fn previous_season_seven_snapshot_urls_keep_their_identity() {
+        let old = "2f85916a331dbd5bfcdb4c63bbd1995b1cb7af35";
+        for (name, path, expected) in [
+            (
+                "Combined Presets Fix",
+                "CombinedPresetsFix_P.pak",
+                FixVersion::Previous,
+            ),
+            (
+                "Season Challenges Fix",
+                "experimental/SeasonChallengesFix_P.pak",
+                FixVersion::Current,
+            ),
+            (
+                "Enemy Radar Fix",
+                "EnemyRadarFix_P.pak",
+                FixVersion::Current,
+            ),
+        ] {
+            let rule = pak_fix_rules()
+                .iter()
+                .find(|r| r.replacement_name == name)
+                .unwrap();
+            for root in [
+                "https://github.com/Elytras/drg-pakfixes/raw/",
+                "https://raw.githubusercontent.com/Elytras/drg-pakfixes/",
+            ] {
+                let spec = ModSpecification::new(format!("{root}{old}/{path}"));
+                assert_eq!(version(rule, &spec, &HashMap::new()), Some(expected));
+            }
+        }
+    }
+
     #[test]
     fn only_catalogued_previous_content_is_updatable() {
         let mut rule = pak_fix_rules()[0].clone();

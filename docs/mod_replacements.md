@@ -186,7 +186,7 @@ A replacement preserves
 existing entry identity, priority, enable state and user metadata.
 
 Every bundled PAK URL is pinned to a full 40-character lowercase Git commit ID.
-The current snapshot is [Elytras `2f85916`](https://github.com/Elytras/drg-pakfixes/commit/2f85916a331dbd5bfcdb4c63bbd1995b1cb7af35).
+The current snapshot is [Elytras `1f6c60a`](https://github.com/Elytras/drg-pakfixes/commit/1f6c60af107a2c799fbeb195033d8b92744c7a31).
 Branches, tags and shortened commit IDs are rejected. When updating compatibility
 rules, check the README at the new commit and update the matching PAK URLs,
 blob IDs and sizes together. Move an old blob into `previous_blobs` only after
