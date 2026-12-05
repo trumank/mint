@@ -2,6 +2,10 @@ use rayon::prelude::*;
 
 use super::*;
 
+#[path = "asset_conflicts.rs"]
+mod asset_conflicts;
+use asset_conflicts::{AssetConflicts, ConflictRule};
+
 #[tracing::instrument(skip_all)]
 pub fn integrate<P: AsRef<Path>>(
     path_pak: P,
@@ -24,6 +28,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         installed: 0,
         skipped,
         diagnostics_errors: Vec::new(),
+        asset_conflicts: None,
     };
     // Defense in depth for callers that supply already-resolved mod inputs.
     // Keep source locations aligned with the filtered inputs.
@@ -331,7 +336,11 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let deferred_keys: Vec<&str> = deferred_assets.keys().copied().collect();
     let deferred_key =
         |path: Option<&str>| path.and_then(|p| deferred_keys.iter().copied().find(|k| *k == p));
-    let mut added_paths = HashSet::new();
+    // Track the owner of each first-wins path for diagnostics.
+    let mut added_paths = HashMap::<String, usize>::new();
+    // Internally patched packages keep their existing last-wins behavior.
+    let mut deferred_owners = std::collections::BTreeMap::<&str, Vec<usize>>::new();
+    let mut asset_conflicts = AssetConflicts::default();
     let mut ops: Vec<Op> = vec![];
 
     let mut kept_rows = 0;
@@ -341,7 +350,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             if blueprint_guard::rejected_sidecar(normalized.as_str(), &rejected_blueprints) {
                 continue;
             }
-            if added_paths.contains(&normalized.as_str().to_ascii_lowercase()) {
+            if added_paths.contains_key(&normalized.as_str().to_ascii_lowercase()) {
                 continue;
             }
             let Some(package) = m.packages.get(normalized) else {
@@ -394,7 +403,13 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
                 continue;
             }
             let lowercase = normalized.as_str().to_ascii_lowercase();
-            if added_paths.contains(&lowercase) {
+            if let Some(&winner) = added_paths.get(&lowercase) {
+                asset_conflicts.record(
+                    winner,
+                    mod_index,
+                    normalized.as_str(),
+                    ConflictRule::FirstWins,
+                );
                 continue;
             }
 
@@ -416,11 +431,13 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
 
             let path = normalized.as_str();
             let target = if let Some(key) = deferred_key(path.strip_suffix(".uasset")) {
+                deferred_owners.entry(path).or_default().push(mod_index);
                 Target::DeferredUasset(key)
             } else if let Some(key) = deferred_key(path.strip_suffix(".uexp")) {
+                deferred_owners.entry(path).or_default().push(mod_index);
                 Target::DeferredUexp(key)
             } else {
-                added_paths.insert(lowercase);
+                added_paths.insert(lowercase, mod_index);
                 Target::Write
             };
             ops.push(Op {
@@ -431,6 +448,34 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             });
         }
     }
+
+    // Report the final selected source for each deferred file, not intermediate owners.
+    for (path, owners) in deferred_owners {
+        if let Some((&winner, earlier)) = owners.split_last() {
+            for &superseded in earlier {
+                asset_conflicts.record(winner, superseded, path, ConflictRule::LastWins);
+            }
+        }
+    }
+    for (&(winner, loser), group) in asset_conflicts.groups() {
+        info!(
+            winner = %paks[winner].info.name,
+            winner_order = winner + 1,
+            skipped = %paks[loser].info.name,
+            skipped_order = loser + 1,
+            conflicts = group.len(),
+            "Asset conflicts resolved between mods"
+        );
+        tracing::debug!(
+            winner = %paks[winner].info.name,
+            winner_order = winner + 1,
+            skipped = %paks[loser].info.name,
+            skipped_order = loser + 1,
+            assets = ?group,
+            "Asset conflict details (package paths, files and precedence rules)"
+        );
+    }
+    report.asset_conflicts = Some(asset_conflicts.count());
 
     info!(
         "asset registry: {kept_rows} mod package(s) keep the rows, tags included, of their mod's AssetRegistry.bin"
