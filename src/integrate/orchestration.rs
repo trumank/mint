@@ -182,6 +182,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             &mintfixed_crash_vanilla_pak,
             &path_mod_pak,
             None, // unchanged install has no open ModPak objects
+            None, // reuse valid ownership, never infer winners from priority
             report,
         );
     }
@@ -189,6 +190,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let mut output = crate::installation::output::InstallOutput::new(&path_mod_pak)?;
     let mut writer = BufWriter::new(output.file());
     let mut bundle = ModBundleWriter::new(&mut writer, &fsd_pak.files())?;
+    let mut ownership = crate::crash_context::PackageOwnership::default();
 
     let mut init_spacerig_assets = HashSet::new();
     let mut init_cave_assets = HashSet::new();
@@ -391,10 +393,12 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
 
         for (normalized, pak_path) in &m.files {
             if blueprint_guard::rejected_sidecar(normalized.as_str(), &rejected_blueprints) {
+                ownership.rejected(normalized.as_str(), mod_index);
                 continue;
             }
             let lowercase = normalized.as_str().to_ascii_lowercase();
             if added_paths.contains(&lowercase) {
+                ownership.overwritten(normalized.as_str(), mod_index);
                 continue;
             }
 
@@ -423,6 +427,9 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
                 added_paths.insert(lowercase);
                 Target::Write
             };
+            if !matches!(&target, Target::Write) {
+                ownership.deferred(path, mod_index);
+            }
             ops.push(Op {
                 mod_index,
                 pak_path,
@@ -464,7 +471,8 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             for (op, built) in chunk.iter().zip(built) {
                 match (&op.target, built?) {
                     (Target::Write, (Some(entry), _)) => {
-                        bundle.write_entry(entry, op.normalized)?
+                        bundle.write_entry(entry, op.normalized)?;
+                        ownership.selected(bundle.normalize_path(op.normalized).as_str(), op.mod_index);
                     }
                     (Target::DeferredUasset(key), (_, data)) => {
                         deferred_assets.get_mut(key).unwrap().uasset = data
@@ -484,6 +492,9 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         let mut pcb_asset = deferred_assets[&pcb_path].parse()?;
         hook_pcb(&mut pcb_asset);
         bundle.write_asset(pcb_asset, pcb_path)?;
+        for suffix in [".uasset", ".uexp"] {
+            ownership.generated(bundle.normalize_path(&format!("{pcb_path}{suffix}")).as_str(), true);
+        }
     }
 
     let mut patch_deferred = |path_str: &str,
@@ -491,7 +502,11 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
      -> Result<(), IntegrationError> {
         let mut asset = deferred_assets[path_str].parse()?;
         f(&mut asset)?;
-        bundle.write_asset(asset, path_str)
+        bundle.write_asset(asset, path_str)?;
+        for suffix in [".uasset", ".uexp"] {
+            ownership.generated(bundle.normalize_path(&format!("{path_str}{suffix}")).as_str(), true);
+        }
+        Ok(())
     };
 
     // apply patches to base assets
@@ -517,9 +532,13 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let mut spawn_mods_asset = spawn_mods.parse()?;
     patch_spawn_mods(&mut spawn_mods_asset)?;
     bundle.write_asset(spawn_mods_asset, SPAWN_MODS_PATH)?;
+    for suffix in [".uasset", ".uexp"] {
+        ownership.generated(bundle.normalize_path(&format!("{SPAWN_MODS_PATH}{suffix}")).as_str(), false);
+    }
 
     for (path, data) in &int_files {
         bundle.write_file(data, path)?;
+        ownership.generated(bundle.normalize_path(path).as_str(), false);
     }
 
     bundle.write_file(&meta, "meta")?;
@@ -554,6 +573,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         &mintfixed_crash_vanilla_pak,
         &path_mod_pak,
         Some(&crash_indexes),
+        Some(&ownership),
         report,
     )
 }
@@ -566,6 +586,7 @@ fn finish_install(
     mintfixed_crash_vanilla_pak: &Path,
     path_mod_pak: &Path,
     prepared: Option<&[crate::crash_context::PreparedModIndex]>,
+    ownership: Option<&crate::crash_context::PackageOwnership>,
     mut report: crate::installation::report::InstallReport,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
     #[cfg(feature = "hook")]
@@ -609,6 +630,18 @@ fn finish_install(
             report
                 .diagnostics_errors
                 .push(format!("Crash context: {error}"));
+        }
+    }
+    if let Err(error) = crate::crash_context::publish_package_ownership(
+        mintfixed_crash_vanilla_pak,
+        path_mod_pak,
+        mods,
+        ownership,
+    ) {
+        tracing::warn!("Mintfixed package ownership export skipped: {error}");
+        #[cfg(feature = "hook")]
+        if bundled_crash_reporter {
+            report.diagnostics_errors.push(format!("Package ownership: {error}"));
         }
     }
     Ok(report)

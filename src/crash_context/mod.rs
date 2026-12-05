@@ -13,7 +13,9 @@ use serde::Serialize;
 
 const SCHEMA_VERSION: u32 = 2;
 mod index;
+mod ownership;
 pub(crate) use index::PreparedModIndex;
+pub(crate) use ownership::{PackageOwnership, publish_package_ownership};
 
 pub(crate) fn indexed_from_prepass<'a>(
     member: Option<&str>,
@@ -170,7 +172,7 @@ fn write_atomically(path: &Path, contents: &[u8]) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     let unique = format!(
         "{}.{}.{}.tmp",
-        CONTEXT_FILENAME,
+        path.file_name().ok_or("output has no filename")?.to_string_lossy(),
         std::process::id(),
         now_ms()?
     );
@@ -198,11 +200,15 @@ fn write_atomically(path: &Path, contents: &[u8]) -> Result<(), String> {
 /// Best-effort: uninstall success never depends on the optional reporter.
 pub(crate) fn invalidate_after_uninstall(merged_pak: &Path) -> Result<(), String> {
     let dir = reporter_directory(merged_pak)?;
-    match fs::remove_file(dir.join(CONTEXT_FILENAME)) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(format!("remove stale crash context: {err}")),
+    let mut errors = Vec::new();
+    for filename in [CONTEXT_FILENAME, ownership::FILENAME] {
+        match fs::remove_file(dir.join(filename)) {
+            Ok(()) => {},
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+            Err(err) => errors.push(format!("remove {filename}: {err}")),
+        }
     }
+    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
 }
 
 // `mods_P.pak` has already passed the installer's unchanged-key check on
@@ -405,10 +411,12 @@ mod crash_context_tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("bpcrash.exe"), b"test").unwrap();
         fs::write(dir.join(CONTEXT_FILENAME), b"old snapshot").unwrap();
+        fs::write(dir.join(ownership::FILENAME), b"old ownership").unwrap();
         fs::write(dir.join("bpcrash_test.txt"), b"keep").unwrap();
         let merged = fsd.join("Content").join("Paks").join("mods_P.pak");
         invalidate_after_uninstall(&merged).unwrap();
         assert!(!dir.join(CONTEXT_FILENAME).exists());
+        assert!(!dir.join(ownership::FILENAME).exists());
         assert!(dir.join("bpcrash_test.txt").exists());
         invalidate_after_uninstall(&merged).unwrap();
     }
