@@ -181,14 +181,22 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     let ownership_requested = bundled_crash_reporter;
     #[cfg(not(feature = "hook"))]
     let ownership_requested = false;
-    if key.is_some_and(|key| unchanged::installed_key(&path_mod_pak).as_deref() == Some(&key[..]))
-        && !crate::crash_context::package_ownership_needs_rebuild(
+    let ownership_reuse = if key
+        .is_some_and(|key| unchanged::installed_key(&path_mod_pak).as_deref() == Some(&key[..]))
+    {
+        crate::crash_context::check_package_ownership(
             &mintfixed_crash_vanilla_pak,
             &path_mod_pak,
             &mods,
             ownership_requested,
         )
-    {
+    } else {
+        crate::crash_context::OwnershipReuse::Rebuild
+    };
+    if !matches!(
+        &ownership_reuse,
+        crate::crash_context::OwnershipReuse::Rebuild
+    ) {
         info!("mods_P.pak is up to date (same MINT, game pak, settings and mod files): kept");
         return finish_install(
             &installation,
@@ -200,6 +208,10 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             InstallAttribution {
                 prepared: None,
                 ownership: None,
+                verified: match ownership_reuse {
+                    crate::crash_context::OwnershipReuse::Verified(proof) => Some(proof),
+                    _ => None,
+                },
             },
             report,
         );
@@ -649,6 +661,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         InstallAttribution {
             prepared: Some(&crash_indexes),
             ownership: Some(&ownership),
+            verified: None,
         },
         report,
     )
@@ -657,6 +670,7 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
 struct InstallAttribution<'a> {
     prepared: Option<&'a [crate::crash_context::PreparedModIndex]>,
     ownership: Option<&'a crate::crash_context::PackageOwnership>,
+    verified: Option<crate::crash_context::VerifiedOwnership>,
 }
 
 /// The steps after mods_P.pak is in place, whether it was just written or kept unchanged.
@@ -672,6 +686,7 @@ fn finish_install(
     let InstallAttribution {
         prepared,
         ownership,
+        verified,
     } = attribution;
     #[cfg(feature = "hook")]
     if let Err(err) = crate::crash_reporter::install(
@@ -716,12 +731,16 @@ fn finish_install(
                 .push(format!("Crash context: {error}"));
         }
     }
-    if let Err(error) = crate::crash_context::publish_package_ownership(
-        mintfixed_crash_vanilla_pak,
-        path_mod_pak,
-        mods,
-        ownership,
-    ) {
+    if !verified
+        .as_ref()
+        .is_some_and(|proof| proof.still_current(mintfixed_crash_vanilla_pak, path_mod_pak))
+        && let Err(error) = crate::crash_context::publish_package_ownership(
+            mintfixed_crash_vanilla_pak,
+            path_mod_pak,
+            mods,
+            ownership,
+        )
+    {
         tracing::warn!("Mintfixed package ownership export skipped: {error}");
         #[cfg(feature = "hook")]
         if bundled_crash_reporter {

@@ -15,6 +15,7 @@ const ATTRIBUTION_MARKER: &str = "--- mintfixed mod attribution (bpcrash.exe) --
 const BITFIX_MARKER: &str = "--- bitfix patches (written by bpcrash.exe from bitfix.txt) ---";
 const BLUEPRINT_MARKER: &str = "--- blueprint function compatibility (mintfixed) ---";
 const PAK_COMPAT_MARKER: &str = "--- blueprint compatibility (bpcrash.exe, from the paks) ---";
+const STATIC_MARKER: &str = "--- static Blueprint symbol evidence (bpcrash.exe) ---";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ModAttribution {
@@ -29,6 +30,7 @@ struct ReportInfo {
     version: Option<String>,
     detail: Option<String>,
     compatibility: Vec<String>,
+    static_evidence: StaticEvidence,
 }
 
 #[derive(Clone)]
@@ -179,9 +181,184 @@ fn parse_crash_detail(body: &str) -> Option<String> {
 
 // Translate only the reporter's explicit verdicts. Do not infer a diagnosis from
 // package names, stack addresses or the current mod profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct StaticEvidence {
+    ownership: Option<String>,
+    analysis_seen: bool,
+    analysis_verified: bool,
+    coverage: Option<String>,
+    exports: Vec<String>,
+    imports: Vec<String>,
+    writes: Vec<String>,
+    owners: Vec<String>,
+}
+
+fn static_evidence_name(value: &str) -> Option<&str> {
+    let (name, order) = value.rsplit_once(" (integration_order=")?;
+    order.strip_suffix(')')?.parse::<u64>().ok()?;
+    let name = name.trim();
+    (!name.is_empty() && name.len() <= 4096).then_some(name)
+}
+
+fn parse_static_evidence(body: &str) -> StaticEvidence {
+    use std::collections::BTreeMap;
+    let mut result = StaticEvidence::default();
+    let mut section = "";
+    let mut analysis_status = None;
+    let mut exports = BTreeMap::new();
+    let mut imports = BTreeMap::new();
+    // A mod field alone is not ownership evidence; require the paired effective status.
+    let mut records: BTreeMap<(u8, usize), (bool, Option<&str>)> = BTreeMap::new();
+    for line in body.lines().map(str::trim) {
+        if line.starts_with("---") {
+            section = line;
+            if section == STATIC_MARKER {
+                result.analysis_seen = true;
+            }
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if section == ATTRIBUTION_MARKER && key == "ownership.status" {
+            if matches!(value, "verified_current_installation" | "stale" | "invalid") {
+                result.ownership = Some(value.to_owned());
+            }
+            continue;
+        }
+        if section != STATIC_MARKER {
+            continue;
+        }
+        match key {
+            "analysis.ownership" => {
+                analysis_status = Some(value);
+                if matches!(
+                    value,
+                    "verified_current_installation" | "stale" | "invalid" | "unavailable"
+                ) {
+                    result.ownership = Some(value.to_owned());
+                }
+            }
+            "static_mod_evidence.coverage" => {
+                if value.len() <= 128 {
+                    result.coverage = Some(value.to_owned());
+                }
+            }
+            _ => {
+                for (prefix, group) in [
+                    ("static_mod_evidence.export_definition[", &mut exports),
+                    ("static_mod_evidence.resolved_import[", &mut imports),
+                ] {
+                    if let Some(index) = indexed_key(key, prefix, "].mod")
+                        && index <= 15
+                        && let Some(name) = static_evidence_name(value)
+                    {
+                        group.insert(index, name);
+                    }
+                }
+                for (kind, prefix, limit) in [
+                    (0, "static_write[", 15),
+                    (1, "symbol_match[", 15),
+                    (2, "frame_map[", 32),
+                ] {
+                    if let Some(index) = indexed_key(key, prefix, "].ownership")
+                        && index <= limit
+                    {
+                        records.entry((kind, index)).or_default().0 = value == "effective";
+                    }
+                    if let Some(index) = indexed_key(key, prefix, "].mod")
+                        && index <= limit
+                        && !value.is_empty()
+                        && value.len() <= 4096
+                    {
+                        records.entry((kind, index)).or_default().1 = Some(value);
+                    }
+                }
+            }
+        }
+    }
+    result.analysis_verified = analysis_status == Some("verified_current_installation");
+    if result.analysis_verified {
+        fn add(group: &mut Vec<String>, name: &str) {
+            if !group.iter().any(|existing| existing == name) {
+                group.push(name.to_owned());
+            }
+        }
+        for name in exports.into_values() {
+            add(&mut result.exports, name);
+        }
+        for name in imports.into_values() {
+            add(&mut result.imports, name);
+        }
+        for ((kind, _), (effective, name)) in records {
+            if effective && let Some(name) = name {
+                if kind == 0 {
+                    add(&mut result.writes, name);
+                }
+                add(&mut result.owners, name);
+            }
+        }
+    }
+    result
+}
+
+fn show_static_evidence(ui: &mut egui::Ui, evidence: &StaticEvidence) {
+    if !evidence.analysis_seen && evidence.ownership.is_none() {
+        return;
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("Package ownership & static evidence").strong());
+    if let Some(status) = evidence.ownership.as_deref() {
+        ui.weak(match status {
+            "verified_current_installation" => {
+                "Package ownership verified for the current installation."
+            }
+            "stale" => "Package ownership is stale; no static mod names accepted.",
+            "invalid" => "Package ownership is invalid; no static mod names accepted.",
+            _ => "Package ownership unavailable.",
+        });
+    }
+    if !evidence.analysis_seen {
+        return;
+    }
+    if let Some(coverage) = &evidence.coverage {
+        ui.weak(format!(
+            "Static analysis coverage: {}",
+            coverage.replace('_', " ")
+        ));
+    }
+    if !evidence.analysis_verified {
+        ui.weak("No verified static mod attribution available yet. See the full report.");
+        return;
+    }
+    let groups = [
+        ("Export definitions", &evidence.exports),
+        ("Resolved imports", &evidence.imports),
+        ("Direct property writes", &evidence.writes),
+        ("Effective package owners", &evidence.owners),
+    ];
+    if groups.iter().all(|(_, names)| names.is_empty()) {
+        ui.weak("No verified mod names in the static evidence collected so far.");
+    }
+    for (label, names) in groups {
+        if !names.is_empty() {
+            ui.label(format!("{label}: {}", names.len()));
+            for name in names.iter().take(3) {
+                ui.add(egui::Label::new(format!("• {name}")).wrap());
+            }
+            if names.len() > 3 {
+                ui.weak("More names in the full report.");
+            }
+        }
+    }
+    ui.weak("Static relationships and current-installation ownership are not proof of runtime execution or causation.");
+}
+
 fn parse_report_info(body: &str) -> ReportInfo {
     let mut info = ReportInfo {
         detail: parse_crash_detail(body),
+        static_evidence: parse_static_evidence(body),
         ..ReportInfo::default()
     };
     if body.starts_with("=== BPCrashHandler report ===") {
@@ -510,6 +687,7 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                     ui.weak("No matching PAK mod reported so far.");
                 }
             }
+            show_static_evidence(ui, &crash.info.static_evidence);
             if !crash.info.compatibility.is_empty() {
                 ui.separator();
                 ui.label(egui::RichText::new("Detected compatibility issues").strong());

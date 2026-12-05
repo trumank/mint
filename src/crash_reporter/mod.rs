@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use tracing::{info, warn};
 
 mod install_files;
+mod static_analysis;
+pub(crate) use static_analysis::{set_static_analysis, static_analysis_enabled};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod linux_watcher;
 mod symbols;

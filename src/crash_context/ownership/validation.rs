@@ -13,7 +13,7 @@ pub(super) fn canonical_path(path: &str) -> bool {
         && !path.contains(['\\', ':'])
         && path.contains("/content/")
         && path == path.to_ascii_lowercase()
-        && !path.chars().any(char::is_control)
+        && !path.bytes().any(|byte| byte < 32 || byte == 127)
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
@@ -26,9 +26,9 @@ fn cooked_stem(file: &str) -> Option<&str> {
 }
 
 fn valid_text(value: &Value, limit: usize) -> bool {
-    value
-        .as_str()
-        .is_some_and(|s| !s.is_empty() && s.len() <= limit && !s.chars().any(char::is_control))
+    value.as_str().is_some_and(|s| {
+        !s.is_empty() && s.len() <= limit && !s.bytes().any(|byte| byte < 32 || byte == 127)
+    })
 }
 
 fn valid_id(value: Option<&Value>) -> bool {
@@ -294,7 +294,14 @@ mod tests {
             true
         ));
         let path = reporter.join("package_ownership.json");
+        let super::super::OwnershipReuse::Verified(proof) =
+            super::super::check_package_ownership(&vanilla, &merged, &[], true)
+        else {
+            panic!("expected a validated reuse proof");
+        };
+        assert!(proof.still_current(&vanilla, &merged));
         std::fs::write(&path, b"{}").unwrap();
+        assert!(!proof.still_current(&vanilla, &merged));
         assert!(super::super::package_ownership_needs_rebuild(
             &vanilla,
             &merged,

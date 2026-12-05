@@ -76,9 +76,6 @@ fn package_key(path: &str) -> Option<(String, String)> {
     if !validation::canonical_path(&file) {
         return None;
     }
-    if file.len() > 1024 || file.chars().any(char::is_control) || !file.contains("/content/") {
-        return None;
-    }
     let stem = [
         ".m.ubulk", ".o.ubulk", ".uptnl", ".uasset", ".umap", ".uexp", ".ubulk",
     ]
@@ -272,40 +269,93 @@ fn reusable(path: &Path, fingerprint: &serde_json::Value, mods: &serde_json::Val
         && json["packages"].is_array()
 }
 
+/// Proof that the unchanged installation had a valid manifest. Recheck cheap
+/// file metadata before skipping a second JSON parse; a changed file falls back
+/// to normal publication checks. The reporter still validates the full snapshot.
+pub(crate) struct VerifiedOwnership {
+    path: std::path::PathBuf,
+    stamp: (u64, std::time::SystemTime),
+    pak: serde_json::Value,
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+impl VerifiedOwnership {
+    pub(crate) fn still_current(&self, vanilla_pak: &Path, merged_pak: &Path) -> bool {
+        reporter_directory(vanilla_pak).is_ok_and(|dir| dir.join(FILENAME) == self.path)
+            && file_stamp(&self.path) == Some(self.stamp)
+            && serde_json::to_value(installed_pak_metadata(merged_pak))
+                .is_ok_and(|pak| pak == self.pak)
+    }
+}
+
+pub(crate) enum OwnershipReuse {
+    Rebuild,
+    Verified(VerifiedOwnership),
+    Unavailable,
+}
+
 /// An unchanged merged PAK is not sufficient when its provenance is absent.
 /// Do not force rebuilds for users who have no reporter installed or requested.
-pub(crate) fn package_ownership_needs_rebuild(
+pub(crate) fn check_package_ownership(
     vanilla_pak: &Path,
     merged_pak: &Path,
     mods: &[(ModInfo, std::path::PathBuf)],
     requested: bool,
-) -> bool {
+) -> OwnershipReuse {
     let dir = match reporter_directory(vanilla_pak) {
         Ok(dir) if requested || dir.join("bpcrash.exe").is_file() => dir,
-        Ok(_) => return false,
-        Err(_) => return requested,
+        Ok(_) => return OwnershipReuse::Unavailable,
+        Err(_) if requested => return OwnershipReuse::Rebuild,
+        Err(_) => return OwnershipReuse::Unavailable,
     };
     let Ok(fingerprint) = serde_json::to_value(installed_pak_metadata(merged_pak)) else {
-        return false;
+        return OwnershipReuse::Unavailable;
     };
     if fingerprint["exists"] != true
         || fingerprint["byte_size"].is_null()
         || fingerprint["modified_unix_ms"].is_null()
     {
-        return false;
+        return OwnershipReuse::Unavailable;
     }
     let sources = source_mods(mods);
-    // Rebuilding cannot repair invalid source identities or excessive mod counts.
     if validation::validate_sources(&sources).is_err() {
-        return false;
+        return OwnershipReuse::Unavailable;
     }
-    if reusable(&dir.join(FILENAME), &fingerprint, &sources) {
-        return false;
+    let path = dir.join(FILENAME);
+    if let Some(stamp) = file_stamp(&path)
+        && reusable(&path, &fingerprint, &sources)
+        && file_stamp(&path) == Some(stamp)
+    {
+        return OwnershipReuse::Verified(VerifiedOwnership {
+            path,
+            stamp,
+            pak: fingerprint,
+        });
     }
     tracing::info!(
         "Package ownership missing or invalid; rebuilding mods_P.pak to recover provenance"
     );
-    true
+    OwnershipReuse::Rebuild
+}
+
+#[cfg(test)]
+fn package_ownership_needs_rebuild(
+    vanilla_pak: &Path,
+    merged_pak: &Path,
+    mods: &[(ModInfo, std::path::PathBuf)],
+    requested: bool,
+) -> bool {
+    matches!(
+        check_package_ownership(vanilla_pak, merged_pak, mods, requested),
+        OwnershipReuse::Rebuild
+    )
 }
 
 pub(crate) fn publish_package_ownership(

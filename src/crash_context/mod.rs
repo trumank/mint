@@ -12,10 +12,11 @@ use crate::providers::ModInfo;
 use serde::Serialize;
 
 const SCHEMA_VERSION: u32 = 2;
+mod context_validation;
 mod index;
 mod ownership;
 pub(crate) use index::PreparedModIndex;
-pub(crate) use ownership::package_ownership_needs_rebuild;
+pub(crate) use ownership::{OwnershipReuse, VerifiedOwnership, check_package_ownership};
 pub(crate) use ownership::{PackageOwnership, publish_package_ownership};
 
 pub(crate) fn indexed_from_prepass<'a>(
@@ -236,7 +237,7 @@ fn can_reuse_installed_context(
     let Ok(bytes) = fs::read(latest) else {
         return false;
     };
-    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let Some(json) = context_validation::parse(&bytes) else {
         return false;
     };
     if json["schema_version"] != SCHEMA_VERSION
@@ -259,7 +260,20 @@ fn can_reuse_installed_context(
         return false;
     }
     for (i, (entry, (info, archive))) in entries.iter().zip(mods).enumerate() {
-        if entry["name"].as_str() != Some(info.name.as_str())
+        let (mod_id, file_id) = if info.provider == "modio" {
+            clean_modio_ids(&info.resolution.url.0)
+        } else {
+            (None, None)
+        };
+        let expected_reference = if info.provider == "modio" {
+            clean_modio_reference(&info.resolution.url.0)
+        } else {
+            None
+        };
+        if entry.get("modio_mod_id") != Some(&serde_json::json!(mod_id))
+            || entry.get("modio_file_id") != Some(&serde_json::json!(file_id))
+            || entry.get("modio_reference") != Some(&serde_json::json!(expected_reference))
+            || entry["name"].as_str() != Some(info.name.as_str())
             || entry["provider"].as_str() != Some(info.provider)
             || entry["integration_order"].as_u64() != Some(i as u64)
             || serde_json::to_value(metadata_for(archive)).ok().as_ref() != entry.get("archive")
@@ -345,6 +359,11 @@ pub(crate) fn write_installed_context(
             .then(|| snapshot_path.to_string_lossy().into_owned()),
         installed_mods,
     };
+    let value =
+        serde_json::to_value(&context).map_err(|e| format!("serialize crash context: {e}"))?;
+    if !context_validation::validate(&value) {
+        return Err("crash context exceeds reporter schema or indexing limits".into());
+    }
     let bytes =
         serde_json::to_vec_pretty(&context).map_err(|e| format!("serialize crash context: {e}"))?;
     if bytes.len() > 64 * 1024 * 1024 {
@@ -374,11 +393,17 @@ mod crash_context_tests {
             "schema_version": SCHEMA_VERSION,
             "producer": "mintfixed",
             "captured_after_successful_install": true,
+            "generated_unix_ms": 1,
             "installed_pak": metadata_for(&merged),
             "installed_mods": []
         });
         fs::write(&latest, serde_json::to_vec(&json).unwrap()).unwrap();
         assert!(can_reuse_installed_context(&latest, &merged, &[]));
+        let mut malformed = json.clone();
+        malformed["generated_unix_ms"] = serde_json::Value::Null;
+        fs::write(&latest, serde_json::to_vec(&malformed).unwrap()).unwrap();
+        assert!(!can_reuse_installed_context(&latest, &merged, &[]));
+        fs::write(&latest, serde_json::to_vec(&json).unwrap()).unwrap();
         fs::write(&merged, b"changed length").unwrap();
         assert!(!can_reuse_installed_context(&latest, &merged, &[]));
     }

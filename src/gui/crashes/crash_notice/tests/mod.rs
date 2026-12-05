@@ -414,3 +414,57 @@ fn native_error_details_refresh_when_report_is_appended() {
             if found == &path && info.detail.as_deref() == Some("0xC0000005 ACCESS_VIOLATION")
     ));
 }
+
+#[test]
+fn static_evidence_is_separate_and_requires_verified_ownership() {
+    let body = concat!(
+        "--- static Blueprint symbol evidence (bpcrash.exe) ---\n",
+        "analysis.ownership : verified_current_installation\n",
+        "static_mod_evidence.coverage : capped_time\n",
+        "static_mod_evidence.export_definition[1].mod : Exporter (integration_order=0)\n",
+        "static_mod_evidence.resolved_import[1].mod : Importer (integration_order=1)\n",
+        "static_write[1].ownership : effective\n",
+        "static_write[1].mod : Writer\n",
+        "static_write[2].ownership : mixed\n",
+        "static_write[2].mod : Not an effective owner\n",
+        "symbol_match[1].ownership : effective\n",
+        "symbol_match[1].mod : Owner\n",
+        "generated_match[1].mod : Generated input\n",
+        "--- unrelated ---\n",
+        "static_write[3].ownership : effective\n",
+        "static_write[3].mod : Fake\n",
+    );
+    let info = parse_static_evidence(body);
+    assert!(info.analysis_verified);
+    assert_eq!(info.exports, vec!["Exporter"]);
+    assert_eq!(info.imports, vec!["Importer"]);
+    assert_eq!(info.writes, vec!["Writer"]);
+    assert_eq!(info.owners, vec!["Writer", "Owner"]);
+    assert_eq!(info.coverage.as_deref(), Some("capped_time"));
+    assert_eq!(parse_mod_attribution(body), ModAttribution::Pending);
+    for status in ["stale", "invalid", "unavailable"] {
+        let stale = parse_static_evidence(&body.replace("verified_current_installation", status));
+        assert!(!stale.analysis_verified);
+        assert!(
+            stale.exports.is_empty()
+                && stale.imports.is_empty()
+                && stale.writes.is_empty()
+                && stale.owners.is_empty()
+        );
+    }
+}
+
+#[test]
+fn static_evidence_does_not_infer_ownership_from_old_context_or_unrelated_sections() {
+    let body = concat!(
+        "--- mintfixed mod attribution (bpcrash.exe) ---\n",
+        "ownership.status : verified_current_installation\n",
+        "--- static Blueprint symbol evidence (bpcrash.exe) ---\n",
+        "static_mod_evidence.export_definition[1].mod : Mod (integration_order=0)\n",
+        "static_write[1].mod : Mod\n",
+    );
+    let info = parse_static_evidence(body);
+    assert!(info.analysis_seen);
+    assert!(!info.analysis_verified);
+    assert!(info.exports.is_empty() && info.writes.is_empty());
+}

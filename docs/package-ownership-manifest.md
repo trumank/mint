@@ -1,4 +1,4 @@
-# Package ownership manifest (proposal v1)
+# Package ownership manifest (schema v1)
 
 Companion to `crash_context.json` for [BP-Crash-Reporter issue #6](https://github.com/Elytras/BP-Crash-Reporter/issues/6).
 
@@ -61,4 +61,4 @@ Per-file candidates: `won` (selected original file), `overwritten` (not the fina
 
 Record the actual selection and generation decisions in the integration pipeline, then publish only after `mods_P.pak` commits successfully. Normal files use the existing first-wins behavior; deferred assets retain their existing selection/patch behavior. The manifest does not change those rules. The file is optional, bounded to 64 MiB, and written atomically. No mod code runs during generation. Uninstall removes it. Unchanged installs reuse a matching snapshot; if the file is absent or invalid they do not fabricate provenance from mod ordering. A rebuild regenerates it. No Rust helper, shared parser, or precomputed bytecode index is required.
 
-This is a proposed contract; the reporter reader should agree on the filename, validation, and field semantics before relying on it in a release.
+BP-Crash-Reporter 1.8.0 implements this contract. Its static Blueprint analysis is opt-in (`static_analysis = 1` in `bpcrash.cfg`), and the Mintfixed Settings toggle edits that file directly without reinstalling mods. Evidence is not proof of causation.

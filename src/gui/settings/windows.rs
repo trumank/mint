@@ -398,6 +398,35 @@ impl App {
                         }
                         ui.end_row();
 
+                        ui.label("Static Blueprint analysis:");
+                        if let Some(installation) = &installation {
+                            let bin = installation.binaries_directory();
+                            match crate::crash_reporter::static_analysis_enabled(&bin) {
+                                Ok(mut enabled) => {
+                                    let busy = self.install_state.integrate_rid.is_some()
+                                        || self.install_state.update_rid.is_some()
+                                        || self.resolve_state.resolve_mod_rid.is_some();
+                                    let changed = ui.add_enabled_ui(!busy, |ui| {
+                                        ui.add(toggle_switch(&mut enabled))
+                                            .on_hover_text("Opt-in BP-Crash-Reporter 1.8 static analysis of Blueprint exports, imports and direct property writes after a crash. Does not prove causation. Updates bpcrash.cfg immediately.")
+                                            .changed()
+                                    }).inner;
+                                    if changed {
+                                        self.status_state.last_action = Some(match crate::crash_reporter::set_static_analysis(&bin, enabled) {
+                                            Ok(()) => LastAction::success(format!("Static Blueprint analysis {}", if enabled { "enabled" } else { "disabled" })),
+                                            Err(error) => LastAction::failure(format!("Could not update bpcrash.cfg: {error:#}")),
+                                        });
+                                    }
+                                }
+                                Err(error) => {
+                                    ui.weak("Reporter config unavailable").on_hover_text(format!("Install BP-Crash-Reporter first or check bpcrash.cfg: {error:#}"));
+                                }
+                            }
+                        } else {
+                            ui.weak("Select a DRG installation first");
+                        }
+                        ui.end_row();
+
                         ui.label("Enable Bitfix:");
                         let busy = self.install_state.integrate_rid.is_some()
                             || self.install_state.update_rid.is_some()
@@ -638,6 +667,12 @@ fn logs_diagnostics_grid(ui: &mut egui::Ui, state: &State) {
                     ui,
                     "crash_context.json",
                     &reporter.join("crash_context.json"),
+                    false,
+                );
+                path_menu_entry(
+                    ui,
+                    "package_ownership.json",
+                    &reporter.join("package_ownership.json"),
                     false,
                 );
             }
