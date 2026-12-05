@@ -15,6 +15,7 @@ const SCHEMA_VERSION: u32 = 2;
 mod index;
 mod ownership;
 pub(crate) use index::PreparedModIndex;
+pub(crate) use ownership::package_ownership_needs_rebuild;
 pub(crate) use ownership::{PackageOwnership, publish_package_ownership};
 
 pub(crate) fn indexed_from_prepass<'a>(
@@ -172,7 +173,9 @@ fn write_atomically(path: &Path, contents: &[u8]) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     let unique = format!(
         "{}.{}.{}.tmp",
-        path.file_name().ok_or("output has no filename")?.to_string_lossy(),
+        path.file_name()
+            .ok_or("output has no filename")?
+            .to_string_lossy(),
         std::process::id(),
         now_ms()?
     );
@@ -203,12 +206,16 @@ pub(crate) fn invalidate_after_uninstall(merged_pak: &Path) -> Result<(), String
     let mut errors = Vec::new();
     for filename in [CONTEXT_FILENAME, ownership::FILENAME] {
         match fs::remove_file(dir.join(filename)) {
-            Ok(()) => {},
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {},
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => errors.push(format!("remove {filename}: {err}")),
         }
     }
-    if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 // `mods_P.pak` has already passed the installer's unchanged-key check on

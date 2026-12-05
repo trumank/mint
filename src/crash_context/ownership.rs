@@ -12,6 +12,7 @@ use crate::providers::ModInfo;
 pub(super) const FILENAME: &str = "package_ownership.json";
 const SCHEMA_VERSION: u32 = 1;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
+mod validation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,7 +48,10 @@ impl FileOwnership {
     // can still share our canonical key. Do not select one in that case.
     fn claim_output(&mut self, path: &str) -> bool {
         if self.effective_provider == Some(Provider::Ambiguous)
-            || self.output_path.as_deref().is_some_and(|previous| previous != path)
+            || self
+                .output_path
+                .as_deref()
+                .is_some_and(|previous| previous != path)
         {
             self.effective_provider = Some(Provider::Ambiguous);
             for status in self.candidates.values_mut() {
@@ -69,19 +73,33 @@ pub(crate) struct PackageOwnership {
 
 fn package_key(path: &str) -> Option<(String, String)> {
     let file = path.replace('\\', "/").to_ascii_lowercase();
+    if !validation::canonical_path(&file) {
+        return None;
+    }
     if file.len() > 1024 || file.chars().any(char::is_control) || !file.contains("/content/") {
         return None;
     }
-    let stem = [".m.ubulk", ".o.ubulk", ".uptnl", ".uasset", ".umap", ".uexp", ".ubulk"]
-        .iter()
-        .find_map(|suffix| file.strip_suffix(suffix))?;
+    let stem = [
+        ".m.ubulk", ".o.ubulk", ".uptnl", ".uasset", ".umap", ".uexp", ".ubulk",
+    ]
+    .iter()
+    .find_map(|suffix| file.strip_suffix(suffix))?;
+    if !validation::canonical_path(stem) {
+        return None;
+    }
     Some((stem.to_owned(), file))
 }
 
 impl PackageOwnership {
     fn file(&mut self, path: &str) -> Option<&mut FileOwnership> {
         let (package, file) = package_key(path)?;
-        Some(self.packages.entry(package).or_default().entry(file).or_default())
+        Some(
+            self.packages
+                .entry(package)
+                .or_default()
+                .entry(file)
+                .or_default(),
+        )
     }
 
     pub(crate) fn rejected(&mut self, path: &str, mod_index: usize) {
@@ -100,10 +118,10 @@ impl PackageOwnership {
     // replace earlier ones exactly as the deferred selection loop does.
     pub(crate) fn deferred(&mut self, path: &str, mod_index: usize) {
         if let Some(file) = self.file(path) {
-            if let Some(previous) = file.deferred_input.replace(mod_index) {
-                if previous != mod_index {
-                    file.candidates.insert(previous, Status::Overwritten);
-                }
+            if let Some(previous) = file.deferred_input.replace(mod_index)
+                && previous != mod_index
+            {
+                file.candidates.insert(previous, Status::Overwritten);
             }
             file.candidates.insert(mod_index, Status::GeneratedInput);
         }
@@ -116,13 +134,16 @@ impl PackageOwnership {
                 file.candidates.insert(mod_index, Status::Ambiguous);
                 return;
             }
-            if let Some(Provider::Mod { integration_order }) = file.effective_provider {
-                if integration_order != mod_index {
-                    file.candidates.insert(integration_order, Status::Overwritten);
-                }
+            if let Some(Provider::Mod { integration_order }) = file.effective_provider
+                && integration_order != mod_index
+            {
+                file.candidates
+                    .insert(integration_order, Status::Overwritten);
             }
             file.candidates.insert(mod_index, Status::Won);
-            file.effective_provider = Some(Provider::Mod { integration_order: mod_index });
+            file.effective_provider = Some(Provider::Mod {
+                integration_order: mod_index,
+            });
         }
     }
 
@@ -135,7 +156,8 @@ impl PackageOwnership {
                 return;
             }
             if let Some(Provider::Mod { integration_order }) = file.effective_provider {
-                file.candidates.insert(integration_order, Status::Overwritten);
+                file.candidates
+                    .insert(integration_order, Status::Overwritten);
             }
             if let Some(input) = file.deferred_input {
                 if derived_from_input {
@@ -164,14 +186,23 @@ struct PackageRecord<'a> {
     files: &'a BTreeMap<String, FileOwnership>,
 }
 
-fn package_record<'a>(package: &'a str, files: &'a BTreeMap<String, FileOwnership>) -> PackageRecord<'a> {
+fn package_record<'a>(
+    package: &'a str,
+    files: &'a BTreeMap<String, FileOwnership>,
+) -> PackageRecord<'a> {
     let mut providers = files.values().filter_map(|file| file.effective_provider);
     let first = providers.next();
     let mixed = providers.any(|provider| Some(provider) != first);
-    let headers = files.iter().filter(|(path, file)| {
-        (path.ends_with(".uasset") || path.ends_with(".umap")) && file.effective_provider.is_some()
-    }).count();
-    let ambiguous = files.values().any(|file| file.effective_provider == Some(Provider::Ambiguous));
+    let headers = files
+        .iter()
+        .filter(|(path, file)| {
+            (path.ends_with(".uasset") || path.ends_with(".umap"))
+                && file.effective_provider.is_some()
+        })
+        .count();
+    let ambiguous = files
+        .values()
+        .any(|file| file.effective_provider == Some(Provider::Ambiguous));
     let (status, effective_mod_order) = match first {
         None => ("not_installed", None),
         Some(_) if ambiguous => ("unknown", None),
@@ -181,24 +212,34 @@ fn package_record<'a>(package: &'a str, files: &'a BTreeMap<String, FileOwnershi
         Some(Provider::Mod { integration_order }) => ("effective", Some(integration_order)),
         Some(Provider::Ambiguous) => ("unknown", None),
     };
-    PackageRecord { package, status, effective_mod_order, files }
+    PackageRecord {
+        package,
+        status,
+        effective_mod_order,
+        files,
+    }
 }
 
 fn source_mods(mods: &[(ModInfo, std::path::PathBuf)]) -> serde_json::Value {
-    serde_json::Value::Array(mods.iter().enumerate().map(|(index, (info, _))| {
-        let (mod_id, file_id) = if info.provider == "modio" {
-            clean_modio_ids(&info.resolution.url.0)
-        } else {
-            (None, None)
-        };
-        serde_json::json!({
-            "integration_order": index,
-            "name": info.name,
-            "provider": info.provider,
-            "modio_mod_id": mod_id,
-            "modio_file_id": file_id,
-        })
-    }).collect())
+    serde_json::Value::Array(
+        mods.iter()
+            .enumerate()
+            .map(|(index, (info, _))| {
+                let (mod_id, file_id) = if info.provider == "modio" {
+                    clean_modio_ids(&info.resolution.url.0)
+                } else {
+                    (None, None)
+                };
+                serde_json::json!({
+                    "integration_order": index,
+                    "name": info.name,
+                    "provider": info.provider,
+                    "modio_mod_id": mod_id,
+                    "modio_file_id": file_id,
+                })
+            })
+            .collect(),
+    )
 }
 
 fn remove_if_present(path: &Path) -> Result<(), String> {
@@ -213,14 +254,58 @@ fn reusable(path: &Path, fingerprint: &serde_json::Value, mods: &serde_json::Val
     if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_BYTES as u64) {
         return false;
     }
-    let Ok(bytes) = std::fs::read(path) else { return false; };
-    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false; };
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return false;
+    };
+    if validation::validate_manifest(&json).is_err() || !validation::canonical_bytes(&json, &bytes)
+    {
+        return false;
+    }
     json["schema_version"] == SCHEMA_VERSION
         && json["producer"] == "mintfixed"
         && json["captured_after_successful_install"] == true
         && json.get("installed_pak") == Some(fingerprint)
         && json.get("source_mods") == Some(mods)
         && json["packages"].is_array()
+}
+
+/// An unchanged merged PAK is not sufficient when its provenance is absent.
+/// Do not force rebuilds for users who have no reporter installed or requested.
+pub(crate) fn package_ownership_needs_rebuild(
+    vanilla_pak: &Path,
+    merged_pak: &Path,
+    mods: &[(ModInfo, std::path::PathBuf)],
+    requested: bool,
+) -> bool {
+    let dir = match reporter_directory(vanilla_pak) {
+        Ok(dir) if requested || dir.join("bpcrash.exe").is_file() => dir,
+        Ok(_) => return false,
+        Err(_) => return requested,
+    };
+    let Ok(fingerprint) = serde_json::to_value(installed_pak_metadata(merged_pak)) else {
+        return false;
+    };
+    if fingerprint["exists"] != true
+        || fingerprint["byte_size"].is_null()
+        || fingerprint["modified_unix_ms"].is_null()
+    {
+        return false;
+    }
+    let sources = source_mods(mods);
+    // Rebuilding cannot repair invalid source identities or excessive mod counts.
+    if validation::validate_sources(&sources).is_err() {
+        return false;
+    }
+    if reusable(&dir.join(FILENAME), &fingerprint, &sources) {
+        return false;
+    }
+    tracing::info!(
+        "Package ownership missing or invalid; rebuilding mods_P.pak to recover provenance"
+    );
+    true
 }
 
 pub(crate) fn publish_package_ownership(
@@ -231,11 +316,13 @@ pub(crate) fn publish_package_ownership(
 ) -> Result<(), String> {
     let dir = reporter_directory(vanilla_pak)?;
     let latest = dir.join(FILENAME);
-    let fingerprint = serde_json::to_value(installed_pak_metadata(merged_pak))
-        .map_err(|err| err.to_string())?;
+    let fingerprint =
+        serde_json::to_value(installed_pak_metadata(merged_pak)).map_err(|err| err.to_string())?;
     let mods = source_mods(mods);
-    if fingerprint["exists"] != true || fingerprint["byte_size"].is_null()
-        || fingerprint["modified_unix_ms"].is_null() {
+    if fingerprint["exists"] != true
+        || fingerprint["byte_size"].is_null()
+        || fingerprint["modified_unix_ms"].is_null()
+    {
         remove_if_present(&latest)?;
         return Err("installed PAK fingerprint unavailable".into());
     }
@@ -244,15 +331,20 @@ pub(crate) fn publish_package_ownership(
         // from archive names or priority, nor certify an invalid old snapshot.
         if !reusable(&latest, &fingerprint, &mods) {
             remove_if_present(&latest)?;
-            tracing::info!("Package ownership unavailable for unchanged PAK; rebuild to regenerate");
+            tracing::info!(
+                "Package ownership unavailable for unchanged PAK; rebuild to regenerate"
+            );
         }
         return Ok(());
     };
     // The PAK was replaced successfully. Invalidate previous provenance even
     // if serialization or publishing below fails.
     remove_if_present(&latest)?;
-    let packages: Vec<_> = ownership.packages.iter()
-        .map(|(package, files)| package_record(package, files)).collect();
+    let packages: Vec<_> = ownership
+        .packages
+        .iter()
+        .map(|(package, files)| package_record(package, files))
+        .collect();
     let snapshot = serde_json::json!({
         "schema_version": SCHEMA_VERSION,
         "producer": "mintfixed",
@@ -262,6 +354,8 @@ pub(crate) fn publish_package_ownership(
         "source_mods": mods,
         "packages": packages,
     });
+    validation::validate_manifest(&snapshot)
+        .map_err(|err| format!("invalid ownership manifest: {err}"))?;
     let bytes = serde_json::to_vec(&snapshot).map_err(|err| err.to_string())?;
     if bytes.len() > MAX_BYTES {
         return Err("package ownership exceeds 64 MiB limit".into());
@@ -293,8 +387,14 @@ mod tests {
         let package = record(&ledger);
         assert_eq!(package.status, "effective");
         assert_eq!(package.effective_mod_order, Some(0));
-        assert_eq!(package.files[&HEADER.to_ascii_lowercase()].candidates[&1], Status::Overwritten);
-        assert_eq!(package.files[&EXPORT.to_ascii_lowercase()].candidates[&2], Status::Rejected);
+        assert_eq!(
+            package.files[&HEADER.to_ascii_lowercase()].candidates[&1],
+            Status::Overwritten
+        );
+        assert_eq!(
+            package.files[&EXPORT.to_ascii_lowercase()].candidates[&2],
+            Status::Rejected
+        );
     }
 
     #[test]
@@ -319,7 +419,10 @@ mod tests {
         ledger.generated_asset("FSD/Content/Test/BP_Test", false);
         let package = record(&ledger);
         assert_eq!(package.status, "generated");
-        assert_eq!(package.files[&HEADER.to_ascii_lowercase()].candidates[&0], Status::Overwritten);
+        assert_eq!(
+            package.files[&HEADER.to_ascii_lowercase()].candidates[&0],
+            Status::Overwritten
+        );
     }
 
     #[test]
@@ -340,7 +443,10 @@ mod tests {
         let package = record(&ledger);
         assert_eq!(package.status, "unknown");
         assert_eq!(package.effective_mod_order, None);
-        assert_eq!(package.files[&HEADER.to_ascii_lowercase()].effective_provider, Some(Provider::Ambiguous));
+        assert_eq!(
+            package.files[&HEADER.to_ascii_lowercase()].effective_provider,
+            Some(Provider::Ambiguous)
+        );
     }
 
     #[test]
@@ -367,7 +473,10 @@ mod tests {
 
     #[test]
     fn normalizes_case_and_bulk_suffix_and_ignores_metadata() {
-        assert_eq!(package_key("FSD/Content/Test/BP_Test.m.ubulk").unwrap().0, KEY);
+        assert_eq!(
+            package_key("FSD/Content/Test/BP_Test.m.ubulk").unwrap().0,
+            KEY
+        );
         assert!(package_key("FSD/AssetRegistry.bin").is_none());
         assert!(package_key("meta").is_none());
     }
@@ -376,11 +485,12 @@ mod tests {
     fn unchanged_snapshot_requires_matching_fingerprint_and_source_mods() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join(FILENAME);
-        let fingerprint = serde_json::json!({"exists":true,"byte_size":10,"modified_unix_ms":100});
+        let fingerprint = serde_json::json!({"path":"C:/FSD/Content/Paks/mods_P.pak","exists":true,"byte_size":10,"modified_unix_ms":100});
         let mods = serde_json::json!([]);
         let snapshot = serde_json::json!({
             "schema_version": SCHEMA_VERSION,
             "producer": "mintfixed",
+            "generated_unix_ms": 1,
             "captured_after_successful_install": true,
             "installed_pak": fingerprint,
             "source_mods": mods,
@@ -388,7 +498,15 @@ mod tests {
         });
         std::fs::write(&path, serde_json::to_vec(&snapshot).unwrap()).unwrap();
         assert!(reusable(&path, &fingerprint, &mods));
-        assert!(!reusable(&path, &serde_json::json!({"byte_size":11}), &mods));
-        assert!(!reusable(&path, &fingerprint, &serde_json::json!([{"integration_order":0}])));
+        assert!(!reusable(
+            &path,
+            &serde_json::json!({"byte_size":11}),
+            &mods
+        ));
+        assert!(!reusable(
+            &path,
+            &fingerprint,
+            &serde_json::json!([{"integration_order":0}])
+        ));
     }
 }

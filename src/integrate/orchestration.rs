@@ -172,7 +172,18 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             None
         }
     };
-    if key.is_some_and(|key| unchanged::installed_key(&path_mod_pak).as_deref() == Some(&key[..])) {
+    #[cfg(feature = "hook")]
+    let ownership_requested = bundled_crash_reporter;
+    #[cfg(not(feature = "hook"))]
+    let ownership_requested = false;
+    if key.is_some_and(|key| unchanged::installed_key(&path_mod_pak).as_deref() == Some(&key[..]))
+        && !crate::crash_context::package_ownership_needs_rebuild(
+            &mintfixed_crash_vanilla_pak,
+            &path_mod_pak,
+            &mods,
+            ownership_requested,
+        )
+    {
         info!("mods_P.pak is up to date (same MINT, game pak, settings and mod files): kept");
         return finish_install(
             &installation,
@@ -181,8 +192,10 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
             &mods,
             &mintfixed_crash_vanilla_pak,
             &path_mod_pak,
-            None, // unchanged install has no open ModPak objects
-            None, // reuse valid ownership, never infer winners from priority
+            InstallAttribution {
+                prepared: None,
+                ownership: None,
+            },
             report,
         );
     }
@@ -472,7 +485,8 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
                 match (&op.target, built?) {
                     (Target::Write, (Some(entry), _)) => {
                         bundle.write_entry(entry, op.normalized)?;
-                        ownership.selected(bundle.normalize_path(op.normalized).as_str(), op.mod_index);
+                        ownership
+                            .selected(bundle.normalize_path(op.normalized).as_str(), op.mod_index);
                     }
                     (Target::DeferredUasset(key), (_, data)) => {
                         deferred_assets.get_mut(key).unwrap().uasset = data
@@ -493,7 +507,12 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         hook_pcb(&mut pcb_asset);
         bundle.write_asset(pcb_asset, pcb_path)?;
         for suffix in [".uasset", ".uexp"] {
-            ownership.generated(bundle.normalize_path(&format!("{pcb_path}{suffix}")).as_str(), true);
+            ownership.generated(
+                bundle
+                    .normalize_path(&format!("{pcb_path}{suffix}"))
+                    .as_str(),
+                true,
+            );
         }
     }
 
@@ -504,7 +523,12 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         f(&mut asset)?;
         bundle.write_asset(asset, path_str)?;
         for suffix in [".uasset", ".uexp"] {
-            ownership.generated(bundle.normalize_path(&format!("{path_str}{suffix}")).as_str(), true);
+            ownership.generated(
+                bundle
+                    .normalize_path(&format!("{path_str}{suffix}"))
+                    .as_str(),
+                true,
+            );
         }
         Ok(())
     };
@@ -533,7 +557,12 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     patch_spawn_mods(&mut spawn_mods_asset)?;
     bundle.write_asset(spawn_mods_asset, SPAWN_MODS_PATH)?;
     for suffix in [".uasset", ".uexp"] {
-        ownership.generated(bundle.normalize_path(&format!("{SPAWN_MODS_PATH}{suffix}")).as_str(), false);
+        ownership.generated(
+            bundle
+                .normalize_path(&format!("{SPAWN_MODS_PATH}{suffix}"))
+                .as_str(),
+            false,
+        );
     }
 
     for (path, data) in &int_files {
@@ -572,10 +601,17 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
         &mods,
         &mintfixed_crash_vanilla_pak,
         &path_mod_pak,
-        Some(&crash_indexes),
-        Some(&ownership),
+        InstallAttribution {
+            prepared: Some(&crash_indexes),
+            ownership: Some(&ownership),
+        },
         report,
     )
+}
+
+struct InstallAttribution<'a> {
+    prepared: Option<&'a [crate::crash_context::PreparedModIndex]>,
+    ownership: Option<&'a crate::crash_context::PackageOwnership>,
 }
 
 /// The steps after mods_P.pak is in place, whether it was just written or kept unchanged.
@@ -585,10 +621,13 @@ fn finish_install(
     mods: &[(ModInfo, PathBuf)],
     mintfixed_crash_vanilla_pak: &Path,
     path_mod_pak: &Path,
-    prepared: Option<&[crate::crash_context::PreparedModIndex]>,
-    ownership: Option<&crate::crash_context::PackageOwnership>,
+    attribution: InstallAttribution<'_>,
     mut report: crate::installation::report::InstallReport,
 ) -> Result<crate::installation::report::InstallReport, IntegrationError> {
+    let InstallAttribution {
+        prepared,
+        ownership,
+    } = attribution;
     #[cfg(feature = "hook")]
     if let Err(err) = crate::crash_reporter::install(
         &installation.binaries_directory(),
@@ -641,7 +680,9 @@ fn finish_install(
         tracing::warn!("Mintfixed package ownership export skipped: {error}");
         #[cfg(feature = "hook")]
         if bundled_crash_reporter {
-            report.diagnostics_errors.push(format!("Package ownership: {error}"));
+            report
+                .diagnostics_errors
+                .push(format!("Package ownership: {error}"));
         }
     }
     Ok(report)
