@@ -41,7 +41,7 @@ impl<W: Write + Seek> ModBundleWriter<W> {
         })
     }
     /// Used to normalize match path case to existing files in the DRG pak.
-    fn normalize_path(&self, path_str: &str) -> PakPathBuf {
+    pub(super) fn normalize_path(&self, path_str: &str) -> PakPathBuf {
         let mut dir = Some(&self.directories);
         let path = PakPath::new(path_str);
         let mut normalized_path = PakPathBuf::new();
