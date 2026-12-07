@@ -389,10 +389,15 @@ impl App {
 
                         ui.label("Bundled crash reporter:");
                         let config = &mut self.state.config;
-                        if ui
-                            .add(toggle_switch(&mut config.bundled_crash_reporter))
-                            .on_hover_text("Install and autolaunch the pinned BP-Crash-Reporter. Turn off to run your own; applied on the next Install.")
-                            .changed()
+                        if ui.horizontal(|ui| {
+                            let changed = ui
+                                .add(toggle_switch(&mut config.bundled_crash_reporter))
+                                .on_hover_text("Install and autolaunch the pinned BP-Crash-Reporter. Turn off to run your own; applied on the next Install.")
+                                .changed();
+                            ui.weak(format!("v{}", crate::crash_reporter::version()))
+                                .on_hover_text("Bundled BP-Crash-Reporter version");
+                            changed
+                        }).inner
                         {
                             config.save().unwrap();
                         }
@@ -408,7 +413,7 @@ impl App {
                                         || self.resolve_state.resolve_mod_rid.is_some();
                                     let changed = ui.add_enabled_ui(!busy, |ui| {
                                         ui.add(toggle_switch(&mut enabled))
-                                            .on_hover_text("Opt-in BP-Crash-Reporter 1.8 static analysis of Blueprint exports, imports and direct property writes after a crash. Does not prove causation. Updates bpcrash.cfg immediately.")
+                                            .on_hover_text("Enabled by default by Mintfixed. Analyzes Blueprint exports, imports and direct property writes after a crash. May take additional time; does not prove causation. Updates bpcrash.cfg immediately.")
                                             .changed()
                                     }).inner;
                                     if changed {
