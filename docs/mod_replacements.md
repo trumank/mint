@@ -2,9 +2,9 @@
 
 An optional configuration lets a custom mintfixed build **recommend one mod
 instead of another** and recognize other mods as satisfying a dependency on
-the original. For example, mintfixed can suggest **Unified UI (UUI)** when
-someone adds **ModHub**, while treating an enabled UUI or EMM as satisfying a
-ModHub dependency.
+the original. Mintfixed recommends **Elytras Mod Manager (EMM)** when
+someone adds **ModHub**, while treating an enabled EMM or Unified UI (UUI)
+as satisfying a ModHub dependency.
 
 The **configuration** is embedded in the executable at build time. It does not
 bundle mod files, download mods on startup, or silently change mods already in
@@ -13,7 +13,7 @@ a user's profiles.
 ## Configure replacements
 
 1. Edit `assets/config/mod_replacements.json` **before building**. The shipped
-   configuration contains the ModHub-to-UUI rule. For example:
+   configuration contains the ModHub-to-EMM rule. For example:
 
    ```json
    {
@@ -23,13 +23,13 @@ a user's profiles.
          "enabled": true,
          "original": "https://mod.io/g/drg/m/mod-hub",
          "original_name": "ModHub",
-         "replacement": "https://mod.io/g/drg/m/unified-ui",
-         "replacement_name": "Unified UI",
+         "replacement": "https://mod.io/g/drg/m/elytras-mod-manager",
+         "replacement_name": "Elytras Mod Manager",
          "alternatives": [
-           "https://mod.io/g/drg/m/test"
+           "https://mod.io/g/drg/m/unified-ui"
          ],
-         "description": "Unified UI replaces ModHub while being more performant.",
-         "dependency_warning": "A mod settings menu (e.g. Unified UI) is needed. Click to add the recommended replacement."
+         "description": "Elytras Mod Manager (EMM) is the recommended alternative to ModHub. Unified UI is also supported.",
+         "dependency_warning": "A mod settings menu (e.g. Elytras Mod Manager or Unified UI) is needed. Click to add Elytras Mod Manager."
        }
      ]
    }
@@ -68,7 +68,7 @@ a user's profiles.
 
 ### Replacement versus alternatives
 
-With the example above, adding **ModHub** offers to add **Unified UI** instead.
+With the example above, adding **ModHub** offers to add **Elytras Mod Manager** instead.
 When another mod lists **ModHub** as a dependency, any **enabled** instance of
 ModHub, Unified UI, or EMM satisfies that check.
 
@@ -77,7 +77,15 @@ ModHub, Unified UI, or EMM satisfies that check.
 - **`alternatives`**: additional mods that satisfy the *original dependency*.
   They do **not** replace the recommendation or create more prompt options.
 - The relationship is **one-way**: ModHub being installed does not satisfy a
-  dependency that specifically requires Unified UI.
+  dependency that specifically requires EMM or Unified UI. EMM and Unified UI
+  do not satisfy dependencies specifically requiring one another.
+
+The former EMM test slug (`/m/test`) is no longer an accepted substitute by
+URL alone. Existing profiles are not rewritten; check the released mod and
+replace a test entry explicitly if needed. The current release URL is
+<https://mod.io/g/drg/m/elytras-mod-manager>. The dependency policy does not
+guarantee in-game Blueprint compatibility. The add-mod prompt warns if a
+configured substitute is already enabled, without changing existing entries.
 
 If there are no other accepted substitutes, omit `alternatives` or use
 `"alternatives": []`.

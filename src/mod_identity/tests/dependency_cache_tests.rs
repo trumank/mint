@@ -58,24 +58,39 @@ fn indexed_matching_preserves_pairwise_dependency_semantics() {
 fn indexed_modhub_replacements_match_pairwise_and_are_forward_only() {
     let required = spec("https://mod.io/g/drg/m/mod-hub");
     let required_pin = spec("https://mod.io/g/drg/m/mod-hub#567/891");
-    for installed in [
-        spec("https://mod.io/g/drg/m/unified-ui"),
-        spec("https://mod.io/g/drg/m/unified-ui#123/10"),
-        spec("https://mod.io/g/drg/m/test"),
-        spec("https://mod.io/g/drg/m/mod-hub"),
-        spec("https://mod.io/g/drg/m/unrelated"),
+    let emm = spec("https://mod.io/g/drg/m/elytras-mod-manager");
+    let uui = spec("https://mod.io/g/drg/m/unified-ui");
+    let rule = required.replacement_rule().unwrap();
+    assert_eq!(rule.replacement, emm.url);
+    for (installed, expected) in [
+        (emm.clone(), true),
+        (
+            spec("https://mod.io/g/drg/m/elytras-mod-manager#123/10"),
+            true,
+        ),
+        (uui.clone(), true),
+        (spec("https://mod.io/g/drg/m/unified-ui#124/10"), true),
+        (spec("https://mod.io/g/drg/m/mod-hub"), true),
+        (spec("https://mod.io/g/drg/m/test"), false),
+        (spec("https://mod.io/g/drg/m/emm"), false),
+        (spec("https://mod.io/g/drg/m/unrelated"), false),
     ] {
         let index = DependencyIndex::from_specs(std::iter::once(&installed));
         for dep in [&required, &required_pin] {
-            assert_eq!(index.contains(dep), installed.satisfies_dependency(dep));
+            assert_eq!(index.contains(dep), expected);
+            assert_eq!(installed.satisfies_dependency(dep), expected);
         }
     }
-    let source_index = DependencyIndex::from_specs(std::iter::once(&required));
-    let replacement = spec("https://mod.io/g/drg/m/unified-ui");
-    assert_eq!(
-        source_index.contains(&replacement),
-        required.satisfies_dependency(&replacement),
-    );
+    for (installed, required) in [
+        (&required, &emm),
+        (&required, &uui),
+        (&emm, &uui),
+        (&uui, &emm),
+    ] {
+        let index = DependencyIndex::from_specs(std::iter::once(installed));
+        assert!(!index.contains(required));
+        assert!(!installed.satisfies_dependency(required));
+    }
 }
 
 #[test]

@@ -5,13 +5,13 @@
       "enabled": true,
       "original": "https://mod.io/g/drg/m/mod-hub",
       "original_name": "ModHub",
-      "replacement": "https://mod.io/g/drg/m/unified-ui",
-      "replacement_name": "Unified UI",
+      "replacement": "https://mod.io/g/drg/m/elytras-mod-manager",
+      "replacement_name": "Elytras Mod Manager",
       "alternatives": [
-        "https://mod.io/g/drg/m/test"
+        "https://mod.io/g/drg/m/unified-ui"
       ],
-      "description": "Unified UI replaces ModHub while being more performant.",
-      "dependency_warning": "A mod settings menu (e.g. Unified UI) is needed. Click to add the recommended replacement."
+      "description": "Elytras Mod Manager (EMM) is the recommended alternative to ModHub. Unified UI is also supported.",
+      "dependency_warning": "A mod settings menu (e.g. Elytras Mod Manager or Unified UI) is needed. Click to add Elytras Mod Manager."
     }
   ],
   "pak_fixes": [
