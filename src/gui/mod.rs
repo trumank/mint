@@ -419,6 +419,9 @@ impl App {
         args: Option<Vec<String>>,
     ) -> Result<Self, MintError> {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        cc.egui_ctx.all_styles_mut(|style| {
+            style.interaction.tooltip_delay = 0.25;
+        });
         let (tx, rx) = mpsc::channel(10);
         let state = State::init_for_gui(dirs)?;
         let consolidation = settings::consolidation::startup_recovery(&state, &cc.egui_ctx);
