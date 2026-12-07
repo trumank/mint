@@ -34,7 +34,7 @@ name = "mint"
 build = "scripts/build.rs"
 repository.workspace = true
 authors.workspace = true
-license.workspace = true
+license-file = "LICENSE-MINTFIXED"
 version.workspace = true
 edition.workspace = true
 

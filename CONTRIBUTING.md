@@ -6,17 +6,15 @@ Thank you for contributing. Please describe the change, how it was tested and an
 
 Read [LICENSING.md](LICENSING.md) before publishing code.
 
-### Ordinary contributions
+### Standing MLTL contributions
 
-Contribute only material you are authorized to submit under its applicable existing license. Identify copied or separately licensed material, its origin and notices. This does not change any previously granted rights.
+Before your first covered public upload (including a public fork or PR), enter into a separate written standing authorization with the maintainer using the terms in [MLTL-AUTHORIZATIONS.md](MLTL-AUTHORIZATIONS.md). Maintainers licensing their own contributions must also make an express written standing declaration. Record the authorization reference, scope, effective date, rights holder and any necessary consent. The authorization is for eligible future contributions within its scope, not a relicensing of past work. This separate arrangement addresses GitHub's default contribution-license rule; do not assume a PR checkbox, Git identity or silence establishes agreement.
 
-### Prospective MLTL contributions
+After authorization, eligible original contributions are designated under MLTL-1.0 by the standing repository notice. No repeated agreement, commit message, inventory entry or license header is needed for routine changes within scope. Preserve inherited notices and record exceptions or ambiguous boundaries. Disclose imported, previously licensed, co-authored or otherwise restricted material before publishing; do not submit material without authority. If your authority, consent or authorization changes, resolve it before further covered publication. Obtain legal review where necessary.
 
-Do not publish MLTL-only code in an ordinary MIT-licensed fork or PR and attempt to change the license later. Contact the maintainers before publication to establish a separate written agreement, including the precise material, license version, copyright/patent authority, prior grants and any required consent. This is necessary because GitHub's contribution rules normally license submitted content under the repository's applicable terms unless a separate agreement applies.
+### Contributions under other terms
 
-The MLTL route is open when the prospective policy is merged. For each eligible contribution, verify the rights and any required consent, agree on the exact new material before publication, and record the agreement reference and precise designation in the [coverage inventory](LICENSING.md#mltl-coverage-inventory). Verify relevant provenance, prior publication, dependency compatibility, co-authorship and any necessary representative consent. Record the rights holder, exact covered material, license version and pre-publication agreement reference; retain accurate source notices and preserve all previous grants. Legal review is recommended; if authority or required consent cannot be verified, do not designate the material. Do not merge an exclusively MLTL contribution without these records and accurate notices. Apply the same rules to maintainers. A PR checkbox alone is not a contributor license agreement.
-
-For ordinary changes, retain the applicable notices; for mixed contributions, identify the licensing of each portion. Do not remove upstream notices, change a package's license declaration without review, or claim exclusive rights over pre-existing permissively licensed code.
+Other-license contributions may be accepted by prior agreement. Identify their license, provenance and notices; preserve independently granted rights. Do not publish material under a permissive grant and attempt to withdraw that grant later. Do not change package metadata or apply an exclusive MLTL notice to inherited or mixed-license code without verifying its scope.
 
 ## Testing
 

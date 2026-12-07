@@ -1,10 +1,10 @@
 # Mintfixed Lobby Transparency License 1.0 (MLTL-1.0)
 
-**Scope notice:** These terms apply to new original material expressly designated by an authorized rights holder under the prospective policy in LICENSING.md. Publication of this text alone grants no rights in undesignated material, changes no existing grant and does not designate any material. Consult the coverage inventory in LICENSING.md for the exact covered portions.
+**Scope notice:** These terms apply to eligible new original material expressly designated by an authorized rights holder, including through a valid standing authorization under LICENSING.md. Publication of this text alone grants no rights in undesignated material and changes no existing grant. Consult LICENSING.md, the authorization register, applicable notices and Git history to identify covered portions.
 
 ## 1. Definitions and scope
 
-- **Covered Material** means original copyrightable material expressly identified as licensed solely under these terms by a copyright holder or authorized licensor. Identification must be recorded in the operative license notices and coverage inventory. A repository, branch, version number, or combined work is not automatically Covered Material.
+- **Covered Material** means original copyrightable material expressly designated as licensed solely under these terms by a copyright holder or authorized licensor, individually or by a valid pre-publication standing authorization as described in LICENSING.md. The standing repository notice, authorization register, applicable notices and Git history may identify material without a separate designation for each commit. A repository, branch, version number, or combined work is not automatically Covered Material.
 - **Covered Version** means a program incorporating or adapting Covered Material, including a modified version of the program. Independent programs merely aggregated alongside it are not Covered Versions.
 - **Distribute** means exercise of the copyright holder's applicable rights to provide copies or make them available to others, including source repositories, patches containing Covered Material, archives, binaries, installers and downloads. It includes sharing with a friend or a closed community; being password-protected or free of charge does not by itself make sharing private use.
 - **Private Use** means using, building and modifying a copy for one's own use without Distributing it to others. Ordinary hosting of multiplayer sessions without transferring Covered Material to other players is not, by itself, Distribution.
