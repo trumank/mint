@@ -49,3 +49,6 @@ jobs:
 
       - name: Test modded lobby identification
         run: cargo test -p mint_lib modded_tag_tests --locked
+
+      - name: Test application launcher registration
+        run: cargo test --bin mint launcher_ --locked

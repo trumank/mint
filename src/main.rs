@@ -1,5 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod launcher;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -176,6 +179,9 @@ fn run(args: Args) -> Result<()> {
     let _enter = rt.enter();
 
     debug!(?args);
+
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    launcher::register_on_startup(args.action.is_none(), args.appdata.is_some());
 
     let result: Result<()> = match args.action {
         Some(Action::Integrate(action)) => rt.block_on(async {
