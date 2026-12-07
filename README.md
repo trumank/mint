@@ -62,4 +62,4 @@ Special thanks to the original developers, contributors, testers, and modding co
 
 ## License
 
-See [LICENSE](LICENSE).
+Existing code retains its applicable licenses, including the original [MINT MIT license](LICENSE). Under the prospective policy, new original contributions expressly authorized and designated by their rights holders are licensed under the [Mintfixed Lobby Transparency License 1.0](LICENSE-MINTFIXED). Upstream and third-party components retain their respective licenses. See [LICENSING.md](LICENSING.md) for the cutoff and coverage inventory, and [CONTRIBUTING.md](CONTRIBUTING.md) before submitting code.

@@ -1,6 +1,6 @@
-# Mintfixed Lobby Transparency License 1.0 — proposed terms
+# Mintfixed Lobby Transparency License 1.0 (MLTL-1.0)
 
-**DRAFT — NOT IN EFFECT.** This is a proposal, not a license grant, an amendment to any existing license, or a restriction on any existing release. Adoption requires a separate explicit decision after rights and legal review.
+**Scope notice:** These terms apply to new original material expressly designated by an authorized rights holder under the prospective policy in LICENSING.md. Publication of this text alone grants no rights in undesignated material, changes no existing grant and does not designate any material. Consult the coverage inventory in LICENSING.md for the exact covered portions.
 
 ## 1. Definitions and scope
 
@@ -35,7 +35,7 @@ These conditions do not extend to independently licensed copies, independent pat
 
 Each Licensor grants, to the extent it has authority to do so without payment to a third party, a worldwide, royalty-free, nonexclusive patent license for patent claims necessarily infringed by its Covered Material alone or in combination with the Covered Version to which it was originally contributed, to make, use, offer for sale, sell, import and otherwise transfer that material, subject to the same scope and termination provisions as the copyright grant. No license is granted to other patent claims; no representation about third-party patent rights is made.
 
-No trademark or endorsement rights are granted except as necessary for truthful attribution, identification of origin and other uses permitted by applicable law. See the separate proposed branding policy. This does not claim that any mark is registered or owned by a particular person.
+No trademark or endorsement rights are granted except as necessary for truthful attribution, identification of origin and other uses permitted by applicable law. See the branding guidelines in LICENSING.md. This does not claim that any mark is registered or owned by a particular person.
 
 ## 5. Termination and correction
 
@@ -49,6 +49,6 @@ Except as required by law, Covered Material is provided without an express contr
 
 If a provision is invalid or unenforceable, applicable law determines the consequences; independent remaining provisions continue only to the extent permitted by law. No invalid provision is automatically replaced with a broader restriction.
 
-## Review note
+## License classification
 
-This custom source-available proposal is not an OSI-approved open-source license. Review scope, copyright and patent authority, the hosting-service carve-out, classification, exceptions, termination, applicable law and consumer terms with qualified counsel before adoption.
+This is a custom source-available license text, not an OSI-approved open-source license. Its availability does not establish legal enforceability or authority to license any particular material. The project requires verified rights and explicit authorization for each designation. Independent legal review is recommended; no such review or determination of enforceability is represented by adoption of the prospective policy.

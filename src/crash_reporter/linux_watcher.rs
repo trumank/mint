@@ -57,9 +57,9 @@ fn extract_watcher(archive: &[u8]) -> Result<Vec<u8>> {
     for i in 0..zip.len() {
         let entry = zip.by_index(i)?;
         if !entry.is_file()
-            || !entry
+            || entry
                 .enclosed_name()
-                .is_some_and(|path| path.file_name().is_some_and(|name| name == WATCHER))
+                .is_none_or(|path| path.file_name().is_none_or(|name| name != WATCHER))
         {
             continue;
         }

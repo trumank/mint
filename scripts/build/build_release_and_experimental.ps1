@@ -25,7 +25,7 @@ function Assert-Success([string] $description) {
 }
 # Include the currently applicable license notices in archives and alongside raw builds.
 function Write-LicenseNotices([string] $folder) {
-    $notices = foreach ($relative in @('LICENSE', 'assets/bitfix/LICENSE', 'assets/bpcrash/LICENSE.txt')) {
+    $notices = foreach ($relative in @('LICENSE', 'LICENSING.md', 'LICENSE-MINTFIXED', 'assets/bitfix/LICENSE', 'assets/bpcrash/LICENSE.txt')) {
         "===== $relative ====="
         Get-Content -LiteralPath (Join-Path $repo $relative) -Raw
     }
