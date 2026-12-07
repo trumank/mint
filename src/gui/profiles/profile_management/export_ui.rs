@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 pub(in crate::gui) fn copy_options(
     ui: &mut egui::Ui,
-    mod_data: &ModData,
+    mod_data: &mut ModData,
 ) -> Option<Result<String, String>> {
     // One export state, shared by JSON/TXT and portable ZIP, like Group Export.
     type ExportState = std::sync::Arc<std::sync::Mutex<Option<Result<std::path::PathBuf, String>>>>;
@@ -31,29 +31,23 @@ pub(in crate::gui) fn copy_options(
     }
 
     ui.label("Choose a profile to export:");
-    let profile_id = ui.make_persistent_id("portable-profile-export-target");
-    let mut selected: String = ui
-        .data(|d| d.get_temp(profile_id))
-        .unwrap_or_else(|| mod_data.active_profile.clone());
-    if !mod_data.profiles.contains_key(&selected) {
-        selected = if mod_data.profiles.contains_key(&mod_data.active_profile) {
-            mod_data.active_profile.clone()
-        } else {
-            mod_data.profiles.keys().next().cloned().unwrap_or_default()
-        };
-    }
-    egui::ComboBox::from_id_salt("portable-profile-target-picker")
-        .selected_text(if selected.is_empty() {
-            "Choose profile"
-        } else {
-            selected.as_str()
-        })
-        .show_ui(ui, |ui| {
-            for name in mod_data.profiles.keys() {
-                ui.selectable_value(&mut selected, name.clone(), name);
-            }
-        });
-    ui.data_mut(|d| d.insert_temp(profile_id, selected.clone()));
+    let picker_id = ui.make_persistent_id("profile-export-picker");
+    let (remembered, mut open): (Option<String>, bool) =
+        ui.data(|data| data.get_temp(picker_id)).unwrap_or_default();
+    let mut selected = mod_data
+        .profiles
+        .iter()
+        .find(|(_, profile)| Some(&profile.id) == remembered.as_ref())
+        .or_else(|| mod_data.profiles.get_key_value(&mod_data.active_profile))
+        .or_else(|| mod_data.profiles.iter().next())
+        .map(|(name, _)| name.clone())
+        .unwrap_or_default();
+    super::picker::choose_profile(ui, mod_data, &mut selected, &mut open);
+    let selected_id = mod_data
+        .profiles
+        .get(&selected)
+        .map(|profile| profile.id.clone());
+    ui.data_mut(|data| data.insert_temp(picker_id, (selected_id, open)));
 
     let format_id = ui.id().with("profile-export-format");
     let mut kind = ui
