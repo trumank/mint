@@ -600,6 +600,22 @@ fn format_report_timestamp(name: &str) -> Option<String> {
     ))
 }
 
+// Use the application's current visuals instead of a separate crash popup palette.
+fn crash_notice_section(
+    ui: &mut egui::Ui,
+    title: egui::RichText,
+    content: impl FnOnce(&mut egui::Ui),
+) {
+    egui::Frame::group(ui.style())
+        .fill(ui.visuals().faint_bg_color)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width().max(0.0));
+            ui.label(title.size(14.0));
+            content(ui);
+        });
+}
+
 pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>) {
     let Some(crash) = recent.as_mut() else {
         return;
@@ -610,68 +626,98 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
     let max_width = (viewport.x - 24.0).clamp(1.0, 780.0);
     let max_height = (viewport.y - 24.0).max(1.0);
     // Reserve room for the title, margins, filename and wrapped footer buttons.
-    let compact = viewport.y < 280.0 || viewport.x < 340.0;
-    let body_height = (max_height - 150.0).clamp(40.0, 680.0);
+    let compact = viewport.y < 400.0 || viewport.x < 480.0;
+    let body_height = (max_height - 210.0).clamp(40.0, 680.0);
     egui::Window::new("Recent DRG crash")
-        .id(egui::Id::new("mintfixed-recent-crash"))
+        .id(egui::Id::new("mintfixed-recent-crash-compact-v2"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .constrain(true)
-        .default_width(580.0_f32.min(max_width))
-        .min_width(320.0_f32.min(max_width))
+        .default_width(380.0_f32.min(max_width))
+        .min_width(340.0_f32.min(max_width))
         .max_width(max_width)
         .max_height(max_height)
         .resizable([true, false])
         .vscroll(compact)
         .open(&mut open)
         .show(ctx, |ui| {
+            {
+                let spacing = ui.spacing_mut();
+                spacing.item_spacing.x = 6.0;
+                spacing.item_spacing.y = 4.0;
+                spacing.interact_size.y = spacing.interact_size.y.max(20.0);
+            }
             let details = |ui: &mut egui::Ui| {
                 ui.horizontal_wrapped(|ui| {
+                    let _ = crate::gui::icon_buttons::mod_error_badge(ui);
                     ui.label(format!("Crash: {}", crash.timestamp));
                     if let Some(version) = &crash.info.version {
-                        ui.weak(format!("BP-Crash-Reporter: {version}"));
+                        ui.label(format!("BP-Crash-Reporter: {version}"));
                     }
                 });
                 if let Some(detail) = &crash.info.detail {
-                    ui.separator();
-                    ui.label(egui::RichText::new("Error").strong());
-                    ui.add(egui::Label::new(detail.as_str()).wrap());
+                    // Soften the error accent with the active theme's normal text color.
+                    let error = ui.visuals().error_fg_color;
+                    let text = ui.visuals().text_color();
+                    let mix = |a: u8, b: u8| ((u16::from(a) + u16::from(b)) / 2) as u8;
+                    let accent = egui::Color32::from_rgb(
+                        mix(error.r(), text.r()),
+                        mix(error.g(), text.g()),
+                        mix(error.b(), text.b()),
+                    );
+                    let title = egui::RichText::new("Error").color(accent);
+                    crash_notice_section(ui, title, |ui| {
+                        ui.add(egui::Label::new(detail.as_str()).wrap());
+                    });
                 }
-                ui.separator();
-                ui.label(egui::RichText::new("Possible culprit PAK mods").strong());
-                match &crash.attribution {
-                    ModAttribution::Candidates(names) => {
-                        ui.label(format!("{} candidate(s)", names.len()));
-                        for name in names {
-                            ui.add(egui::Label::new(format!("• {name}")).wrap());
+                crash_notice_section(ui, egui::RichText::new("Possible culprit PAK mods"), |ui| {
+                    match &crash.attribution {
+                        ModAttribution::Candidates(names) => {
+                            ui.label(format!("{} candidate(s)", names.len()));
+                            for name in names {
+                                ui.add(egui::Label::new(format!("• {name}")).wrap());
+                            }
+                            ui.label("Based on crash evidence; not a confirmed cause.");
                         }
-                        ui.weak("Based on crash evidence; not a confirmed cause.");
+                        ModAttribution::Pending => {
+                            ui.label(
+                                "Attribution not available yet (analysis runs after game exit).",
+                            );
+                        }
+                        ModAttribution::Unavailable => {
+                            ui.label("PAK mod attribution unavailable for this report.");
+                        }
+                        ModAttribution::NoMatch => {
+                            ui.label("No matching PAK mod reported so far.");
+                        }
                     }
-                    ModAttribution::Pending => {
-                        ui.weak("Attribution not available yet (analysis runs after game exit).");
-                    }
-                    ModAttribution::Unavailable => {
-                        ui.weak("PAK mod attribution unavailable for this report.");
-                    }
-                    ModAttribution::NoMatch => {
-                        ui.weak("No matching PAK mod reported so far.");
-                    }
-                }
+                });
                 if !crash.info.compatibility.is_empty() {
-                    ui.separator();
-                    ui.label(egui::RichText::new("Detected compatibility issues").strong());
-                    for finding in &crash.info.compatibility {
-                        ui.add(egui::Label::new(finding.as_str()).wrap());
-                    }
-                    ui.weak("Reported by BP-Crash-Reporter; not a confirmed cause.");
+                    crash_notice_section(
+                        ui,
+                        egui::RichText::new("Detected compatibility issues"),
+                        |ui| {
+                            for finding in &crash.info.compatibility {
+                                ui.add(egui::Label::new(finding.as_str()).wrap());
+                            }
+                            ui.label("Reported by BP-Crash-Reporter; not a confirmed cause.");
+                        },
+                    );
                 }
-                if !crash.bitfix.is_empty() {
-                    ui.separator();
-                    ui.label(egui::RichText::new("Bitfix patch evidence").strong());
-                    for line in &crash.bitfix {
-                        ui.add(egui::Label::new(line.as_str()).wrap());
-                    }
-                    ui.weak("Patch evidence is not a confirmed cause.");
+                if crash.bitfix.len() == 1
+                    && crash.bitfix[0]
+                        .trim()
+                        .trim_end_matches('.')
+                        .eq_ignore_ascii_case("no bitfix patch is at or near this crash")
+                {
+                    ui.label("Bitfix: no patch detected at or near this crash.");
+                } else if !crash.bitfix.is_empty() {
+                    crash_notice_section(ui, egui::RichText::new("Bitfix patch evidence"), |ui| {
+                        for line in &crash.bitfix {
+                            ui.add(egui::Label::new(line.as_str()).wrap());
+                        }
+                        ui.label("Patch evidence is not a confirmed cause.");
+                    });
                 }
             };
             if compact {
@@ -686,7 +732,7 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                     .show(ui, details);
             }
             ui.separator();
-            ui.label("Crash report:");
+            ui.label(egui::RichText::new("Crash report").size(14.0));
             if ui
                 .link(crash.name.as_str())
                 .on_hover_text(crash.path.display().to_string())
@@ -696,25 +742,29 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                 crash.open_error = Some(format!("Could not open report: {e}"));
             }
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Open report").clicked()
+                if ui
+                    .add(crate::gui::mint_text_button("Open report"))
+                    .clicked()
                     && let Err(e) = opener::open(&crash.path)
                 {
                     crash.open_error = Some(format!("Could not open report: {e}"));
                 }
-                if ui.button("Open folder").clicked()
+                if ui
+                    .add(crate::gui::mint_text_button("Open folder"))
+                    .clicked()
                     && let Some(dir) = crash.path.parent()
                     && let Err(e) = opener::open(dir)
                 {
                     crash.open_error = Some(format!("Could not open folder: {e}"));
                 }
-                if ui.button("Copy path").clicked() {
+                if ui.add(crate::gui::mint_text_button("Copy path")).clicked() {
                     ui.ctx().copy_text(crash.path.display().to_string());
                     crate::gui::LastAction::queue_success(
                         ui.ctx(),
                         "Crash report path copied to clipboard".into(),
                     );
                 }
-                if ui.button("Dismiss").clicked() {
+                if ui.add(crate::gui::mint_text_button("Dismiss")).clicked() {
                     dismissed = true;
                 }
             });
