@@ -187,6 +187,7 @@ struct StaticEvidence {
     analysis_seen: bool,
     analysis_verified: bool,
     coverage: Option<String>,
+    report_omitted: bool,
     exports: Vec<String>,
     imports: Vec<String>,
     writes: Vec<String>,
@@ -239,6 +240,13 @@ fn parse_static_evidence(body: &str) -> StaticEvidence {
                 ) {
                     result.ownership = Some(value.to_owned());
                 }
+            }
+            "static_mod_evidence.export_definition.omitted"
+            | "static_mod_evidence.resolved_import.omitted"
+            | "static_write.omitted"
+            | "symbol_match.omitted"
+            | "frame_map.omitted" => {
+                result.report_omitted |= value.parse::<u64>().is_ok_and(|count| count > 0);
             }
             "static_mod_evidence.coverage" => {
                 if value.len() <= 128 {
@@ -301,58 +309,6 @@ fn parse_static_evidence(body: &str) -> StaticEvidence {
         }
     }
     result
-}
-
-fn show_static_evidence(ui: &mut egui::Ui, evidence: &StaticEvidence) {
-    if !evidence.analysis_seen && evidence.ownership.is_none() {
-        return;
-    }
-    ui.separator();
-    ui.label(egui::RichText::new("Package ownership & static evidence").strong());
-    if let Some(status) = evidence.ownership.as_deref() {
-        ui.weak(match status {
-            "verified_current_installation" => {
-                "Package ownership verified for the current installation."
-            }
-            "stale" => "Package ownership is stale; no static mod names accepted.",
-            "invalid" => "Package ownership is invalid; no static mod names accepted.",
-            _ => "Package ownership unavailable.",
-        });
-    }
-    if !evidence.analysis_seen {
-        return;
-    }
-    if let Some(coverage) = &evidence.coverage {
-        ui.weak(format!(
-            "Static analysis coverage: {}",
-            coverage.replace('_', " ")
-        ));
-    }
-    if !evidence.analysis_verified {
-        ui.weak("No verified static mod attribution available yet. See the full report.");
-        return;
-    }
-    let groups = [
-        ("Export definitions", &evidence.exports),
-        ("Resolved imports", &evidence.imports),
-        ("Direct property writes", &evidence.writes),
-        ("Effective package owners", &evidence.owners),
-    ];
-    if groups.iter().all(|(_, names)| names.is_empty()) {
-        ui.weak("No verified mod names in the static evidence collected so far.");
-    }
-    for (label, names) in groups {
-        if !names.is_empty() {
-            ui.label(format!("{label}: {}", names.len()));
-            for name in names.iter().take(3) {
-                ui.add(egui::Label::new(format!("• {name}")).wrap());
-            }
-            if names.len() > 3 {
-                ui.weak("More names in the full report.");
-            }
-        }
-    }
-    ui.weak("Static relationships and current-installation ownership are not proof of runtime execution or causation.");
 }
 
 fn parse_report_info(body: &str) -> ReportInfo {
@@ -557,7 +513,7 @@ fn parse_mod_attribution(body: &str) -> ModAttribution {
 
     let mut names = Vec::new();
     let mut add = |name: &str| {
-        if names.len() < 3 && !names.iter().any(|existing| existing == name) {
+        if !names.iter().any(|existing| existing == name) {
             names.push(name.to_owned());
         }
     };
@@ -650,59 +606,84 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
     };
     let mut open = true;
     let mut dismissed = false;
+    let viewport = ctx.screen_rect().size();
+    let max_width = (viewport.x - 24.0).clamp(1.0, 780.0);
+    let max_height = (viewport.y - 24.0).max(1.0);
+    // Reserve room for the title, margins, filename and wrapped footer buttons.
+    let compact = viewport.y < 280.0 || viewport.x < 340.0;
+    let body_height = (max_height - 150.0).clamp(40.0, 680.0);
     egui::Window::new("Recent DRG crash")
         .id(egui::Id::new("mintfixed-recent-crash"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
-        .resizable(false)
+        .constrain(true)
+        .default_width(580.0_f32.min(max_width))
+        .min_width(320.0_f32.min(max_width))
+        .max_width(max_width)
+        .max_height(max_height)
+        .resizable([true, false])
+        .vscroll(compact)
         .open(&mut open)
         .show(ctx, |ui| {
-            ui.set_min_width(420.0);
-            ui.label("Mintfixed found a new DRG crash report since you last checked.");
-            ui.label(format!("Crash: {}", crash.timestamp));
-            if let Some(version) = &crash.info.version {
-                ui.weak(format!("BP-Crash-Reporter: {version}"));
-            }
-            if let Some(detail) = &crash.info.detail {
-                ui.separator();
-                ui.label(egui::RichText::new("Error").strong());
-                ui.add(egui::Label::new(detail.as_str()).wrap());
-            }
-            ui.separator();
-            ui.label(egui::RichText::new("Possible culprit PAK mods").strong());
-            match &crash.attribution {
-                ModAttribution::Candidates(names) => {
-                    for name in names {
-                        ui.add(egui::Label::new(format!("• {name}")).wrap());
+            let details = |ui: &mut egui::Ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Crash: {}", crash.timestamp));
+                    if let Some(version) = &crash.info.version {
+                        ui.weak(format!("BP-Crash-Reporter: {version}"));
                     }
-                    ui.weak("Based on crash evidence; not a confirmed cause.");
+                });
+                if let Some(detail) = &crash.info.detail {
+                    ui.separator();
+                    ui.label(egui::RichText::new("Error").strong());
+                    ui.add(egui::Label::new(detail.as_str()).wrap());
                 }
-                ModAttribution::Pending => {
-                    ui.weak("Attribution not available yet (analysis runs after game exit).");
-                }
-                ModAttribution::Unavailable => {
-                    ui.weak("PAK mod attribution unavailable for this report.");
-                }
-                ModAttribution::NoMatch => {
-                    ui.weak("No matching PAK mod reported so far.");
-                }
-            }
-            show_static_evidence(ui, &crash.info.static_evidence);
-            if !crash.info.compatibility.is_empty() {
                 ui.separator();
-                ui.label(egui::RichText::new("Detected compatibility issues").strong());
-                for finding in &crash.info.compatibility {
-                    ui.add(egui::Label::new(finding.as_str()).wrap());
+                ui.label(egui::RichText::new("Possible culprit PAK mods").strong());
+                match &crash.attribution {
+                    ModAttribution::Candidates(names) => {
+                        ui.label(format!("{} candidate(s)", names.len()));
+                        for name in names {
+                            ui.add(egui::Label::new(format!("• {name}")).wrap());
+                        }
+                        ui.weak("Based on crash evidence; not a confirmed cause.");
+                    }
+                    ModAttribution::Pending => {
+                        ui.weak("Attribution not available yet (analysis runs after game exit).");
+                    }
+                    ModAttribution::Unavailable => {
+                        ui.weak("PAK mod attribution unavailable for this report.");
+                    }
+                    ModAttribution::NoMatch => {
+                        ui.weak("No matching PAK mod reported so far.");
+                    }
                 }
-                ui.weak("Reported by BP-Crash-Reporter; not a confirmed cause.");
-            }
-            if !crash.bitfix.is_empty() {
-                ui.separator();
-                ui.label(egui::RichText::new("Bitfix patch evidence").strong());
-                for line in &crash.bitfix {
-                    ui.add(egui::Label::new(line.as_str()).wrap());
+                if !crash.info.compatibility.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new("Detected compatibility issues").strong());
+                    for finding in &crash.info.compatibility {
+                        ui.add(egui::Label::new(finding.as_str()).wrap());
+                    }
+                    ui.weak("Reported by BP-Crash-Reporter; not a confirmed cause.");
                 }
-                ui.weak("Patch evidence is not a confirmed cause.");
+                if !crash.bitfix.is_empty() {
+                    ui.separator();
+                    ui.label(egui::RichText::new("Bitfix patch evidence").strong());
+                    for line in &crash.bitfix {
+                        ui.add(egui::Label::new(line.as_str()).wrap());
+                    }
+                    ui.weak("Patch evidence is not a confirmed cause.");
+                }
+            };
+            if compact {
+                // On an extremely short viewport, allow the entire window to scroll.
+                details(ui);
+            } else {
+                // Only the evidence body scrolls. Keep the report actions below it.
+                egui::ScrollArea::vertical()
+                    .id_salt("mintfixed-crash-notice-details")
+                    .max_height(body_height)
+                    .auto_shrink([false, true])
+                    .show(ui, details);
             }
             ui.separator();
             ui.label("Crash report:");
@@ -714,7 +695,7 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
             {
                 crash.open_error = Some(format!("Could not open report: {e}"));
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if ui.button("Open report").clicked()
                     && let Err(e) = opener::open(&crash.path)
                 {
@@ -738,7 +719,11 @@ pub(in crate::gui) fn show(ctx: &egui::Context, recent: &mut Option<RecentCrash>
                 }
             });
             if let Some(err) = &crash.open_error {
-                ui.colored_label(ui.visuals().error_fg_color, err);
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "Could not open report or folder.",
+                )
+                .on_hover_text(err.as_str());
             }
         });
     if dismissed || !open {

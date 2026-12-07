@@ -45,7 +45,6 @@ const MAX_EXE_BYTES: u64 = 16 * 1024 * 1024;
 // at the same time. Both paths use the same lock for the entire operation.
 static CRASH_REPORTER_INSTALL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-#[cfg(all(feature = "hook", target_os = "windows"))]
 pub(crate) fn version() -> &'static str {
     VERSION
 }
@@ -255,12 +254,17 @@ fn install_inner(bin_dir: &Path, installation_type: &DRGInstallationType) -> Res
     let cfg = dir.join("bpcrash.cfg");
     if !cfg.exists() {
         fs::create_dir_all(&dir)?;
-        fs::write(&cfg, format!("process = {process}\n"))?;
+        fs::write(&cfg, format!("process = {process}\nstatic_analysis = 1\n"))?;
         info!(
             "BP-Crash-Reporter: created config {} (process={process})",
             cfg.display()
         );
     } else {
+        // Migrate old configs only if no active static_analysis key exists.
+        // install_inner runs under CRASH_REPORTER_INSTALL_LOCK.
+        if static_analysis::ensure_default(&cfg)? {
+            info!("BP-Crash-Reporter: enabled static Blueprint analysis by default");
+        }
         info!(
             "BP-Crash-Reporter: existing config retained at {}",
             cfg.display()

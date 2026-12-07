@@ -1,4 +1,4 @@
-//! Edit the reporter's own opt-in configuration; do not mirror it into PAK metadata.
+//! Edit the reporter's own configuration; do not mirror it into PAK metadata.
 use std::{io::Write, path::Path};
 
 use anyhow::{Context, Result};
@@ -72,26 +72,42 @@ pub(crate) fn set_static_analysis(bin_dir: &Path, value: bool) -> Result<()> {
             "BP-Crash-Reporter is busy or its installation lock is unavailable; retry shortly"
         )
     })?;
-    let dir = bin_dir.join("mintfixed-bpcrash");
-    let path = dir.join("bpcrash.cfg");
+    let path = bin_dir.join("mintfixed-bpcrash").join("bpcrash.cfg");
     let old = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     let new = updated(&old, value);
+    replace_config(&path, &old, &new)
+}
+
+/// Called by the installer while holding its lock. Preserve any explicit value,
+/// including 0 or an unrecognized value (the upstream loader treats it as off).
+pub(super) fn ensure_default(path: &Path) -> Result<bool> {
+    let old = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
+    if old.lines().any(is_key) {
+        return Ok(false);
+    }
+    let new = updated(&old, true);
+    replace_config(path, &old, &new)?;
+    Ok(true)
+}
+
+fn replace_config(path: &Path, old: &str, new: &str) -> Result<()> {
     if old == new {
         return Ok(());
     }
-    let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+    let dir = path.parent().context("missing bpcrash.cfg directory")?;
+    let mut staged = tempfile::NamedTempFile::new_in(dir)?;
     staged
         .as_file()
-        .set_permissions(std::fs::metadata(&path)?.permissions())?;
+        .set_permissions(std::fs::metadata(path)?.permissions())?;
     staged.write_all(new.as_bytes())?;
     staged.as_file().sync_all()?;
     // Avoid overwriting a manual config edit observed while preparing the write.
     anyhow::ensure!(
-        std::fs::read_to_string(&path)? == old,
+        std::fs::read_to_string(path)? == old,
         "bpcrash.cfg changed; retry the setting"
     );
     staged
-        .persist(&path)
+        .persist(path)
         .with_context(|| format!("replace {}", path.display()))?;
     Ok(())
 }
@@ -101,7 +117,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn static_analysis_respects_first_key_and_default_off() {
+    fn static_analysis_default_migration_preserves_explicit_values() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bpcrash.cfg");
+        let old = "# keep me\r\nprocess = custom.exe\r\n# static_analysis = 0\r\n";
+        std::fs::write(&path, old).unwrap();
+        assert!(ensure_default(&path).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            format!("{old}static_analysis = 1\r\n")
+        );
+        assert!(!ensure_default(&path).unwrap());
+        for explicit in [
+            "static_analysis = 0\n",
+            "static_analysis = 1\n",
+            "static_analysis = invalid\n",
+            "static_analysis = 0\nstatic_analysis = 1\n",
+        ] {
+            std::fs::write(&path, explicit).unwrap();
+            assert!(!ensure_default(&path).unwrap());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), explicit);
+        }
+    }
+
+    #[test]
+    fn static_analysis_respects_first_key_and_upstream_missing_key_is_off() {
         assert!(!enabled("process = FSD.exe\n# static_analysis = 1\n"));
         assert!(!enabled("static_analysis = 0\nstatic_analysis = 1\n"));
         assert!(!enabled("static_analysis = 1 # inline comment\n"));

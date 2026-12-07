@@ -468,3 +468,41 @@ fn static_evidence_does_not_infer_ownership_from_old_context_or_unrelated_sectio
     assert!(!info.analysis_verified);
     assert!(info.exports.is_empty() && info.writes.is_empty());
 }
+
+#[test]
+fn crash_notice_keeps_all_reported_candidates() {
+    let mut body = format!("{ATTRIBUTION_MARKER}\n");
+    for (i, name) in ["A", "B", "C", "D", "E", "B"].iter().enumerate() {
+        body.push_str(&format!("rank[{}].mod : {name}\n", i + 1));
+    }
+    body.push_str("result.snapshot_crash_match: installed_pak_size_and_mtime_match\n");
+    assert_eq!(
+        parse_mod_attribution(&body),
+        ModAttribution::Candidates(
+            ["A", "B", "C", "D", "E"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        )
+    );
+}
+
+#[test]
+fn crash_notice_keeps_all_static_names_and_reports_upstream_omissions() {
+    let mut body = format!("{STATIC_MARKER}\nanalysis.ownership : verified_current_installation\n");
+    for i in 1..=7 {
+        body.push_str(&format!(
+            "static_mod_evidence.resolved_import[{i}].mod : Mod {i} (integration_order={i})\n"
+        ));
+        body.push_str(&format!(
+            "symbol_match[{i}].ownership : effective\nsymbol_match[{i}].mod : Mod {i}\n"
+        ));
+    }
+    body.push_str("static_mod_evidence.resolved_import.omitted : 0\n");
+    let info = parse_static_evidence(&body);
+    assert_eq!(info.imports.len(), 7);
+    assert_eq!(info.owners.len(), 7);
+    assert!(!info.report_omitted);
+    body.push_str("symbol_match.omitted : 2\n");
+    assert!(parse_static_evidence(&body).report_omitted);
+}
