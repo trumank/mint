@@ -72,7 +72,8 @@ jobs:
           $asset = "${env:MINTFIXED_RELEASE_TAG}_windows_x86_64.zip"
           & ./scripts/build/build_release_and_experimental.ps1 -NoBuild -Tag $env:MINTFIXED_RELEASE_TAG -OutputDirectory 'dist'
           $executable = "dist/$($env:MINTFIXED_RELEASE_TAG)-windows-x86_64.exe"
-          Compress-Archive -Path $executable -DestinationPath $asset -Force
+          $notices = "dist/LICENSES.txt"
+          Compress-Archive -LiteralPath @($executable, $notices) -DestinationPath $asset -Force
           "RELEASE_ASSET=$asset" >> $env:GITHUB_ENV
           "RELEASE_EXECUTABLE=$executable" >> $env:GITHUB_ENV
 
@@ -81,17 +82,23 @@ jobs:
         shell: bash
         run: |
           asset="${MINTFIXED_RELEASE_TAG}_linux_x86_64.zip"
+          mkdir -p dist
+          for notice in LICENSE assets/bitfix/LICENSE assets/bpcrash/LICENSE.txt; do
+            printf '===== %s =====\n' "$notice"
+            cat "$notice"
+            printf '\n'
+          done > dist/LICENSES.txt
           zip -j "$asset" target/release/mint \
             packaging/linux/mintfixed.desktop packaging/linux/install-desktop.sh \
             packaging/linux/README-desktop.md \
-            assets/icons/mintfixed.png
+            assets/icons/mintfixed.png dist/LICENSES.txt
           echo "RELEASE_ASSET=$asset" >> "$GITHUB_ENV"
 
       - name: Upload executable to the existing published release
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            gh release upload "$MINTFIXED_RELEASE_TAG" "$RELEASE_ASSET" "$RELEASE_EXECUTABLE" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$MINTFIXED_RELEASE_TAG" "$RELEASE_ASSET" "$RELEASE_EXECUTABLE" dist/LICENSES.txt --clobber --repo "$GITHUB_REPOSITORY"
           else
             gh release upload "$MINTFIXED_RELEASE_TAG" "$RELEASE_ASSET" --clobber --repo "$GITHUB_REPOSITORY"
           fi

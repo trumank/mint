@@ -23,6 +23,14 @@ function Assert-Success([string] $description) {
         throw "$description failed (exit code $LASTEXITCODE)"
     }
 }
+# Include the currently applicable license notices in archives and alongside raw builds.
+function Write-LicenseNotices([string] $folder) {
+    $notices = foreach ($relative in @('LICENSE', 'assets/bitfix/LICENSE', 'assets/bpcrash/LICENSE.txt')) {
+        "===== $relative ====="
+        Get-Content -LiteralPath (Join-Path $repo $relative) -Raw
+    }
+    $notices | Set-Content -LiteralPath (Join-Path $folder 'LICENSES.txt') -Encoding UTF8
+}
 function Package-Exe([string] $source, [string] $baseName, [string] $folder) {
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Expected build output was not found: $source"
@@ -30,8 +38,8 @@ function Package-Exe([string] $source, [string] $baseName, [string] $folder) {
     $exe = Join-Path $folder ($baseName + '.exe')
     $zip = Join-Path $folder ($baseName + '.zip')
     Copy-Item -LiteralPath $source -Destination $exe -Force
-    # The archive contains only the correctly named EXE at its root.
-    Compress-Archive -LiteralPath $exe -DestinationPath $zip -CompressionLevel Optimal -Force
+    # Keep the executable and its license notices at the archive root.
+    Compress-Archive -LiteralPath @($exe, (Join-Path $folder 'LICENSES.txt')) -DestinationPath $zip -CompressionLevel Optimal -Force
     if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
         throw "Failed to create ZIP: $zip"
     }
@@ -80,6 +88,7 @@ try {
         New-Item -ItemType Directory -Path $destinationDirectory -Force | Out-Null
         $destination = Join-Path $destinationDirectory ($Tag + $windowsSuffix + '.exe')
         Copy-Item -LiteralPath $binary -Destination $destination -Force
+        Write-LicenseNotices $destinationDirectory
         Write-Host "Verified release executable: $destination" -ForegroundColor Green
         return
     }
@@ -130,6 +139,7 @@ try {
     New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
     $stage = Join-Path $releaseRoot ('.mintfixed-dist-new-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
+    Write-LicenseNotices $stage
     Package-Exe $compiledExe ($latestTag + $windowsSuffix) $stage
     Package-Exe $compiledExe ('mintfixed_experimental' + $windowsSuffix) $stage
 

@@ -233,6 +233,17 @@ impl Meta {
                 .any(|m| m.approval != ApprovalStatus::Verified)
     }
 
+    /// Prefix the original UTF-16 server name when a modded tag is required.
+    /// The hook handles FString termination; no tag means leave the name untouched.
+    pub fn tagged_server_name(&self, name: &[u16]) -> Option<Vec<u16>> {
+        if !self.needs_modded_tag() {
+            return None;
+        }
+        let mut tagged: Vec<u16> = "[MODDED] ".encode_utf16().collect();
+        tagged.extend_from_slice(name);
+        Some(tagged)
+    }
+
     pub fn to_server_list_string(&self) -> String {
         use itertools::Itertools;
 
@@ -317,6 +328,42 @@ mod modded_tag_tests {
         // Integration has no mod.io tags for a file or http mod and records it as Sandbox.
         let local = ("MyLocalMod.pak", ApprovalStatus::Sandbox);
         assert!(meta(&[VERIFIED_A, local], false).needs_modded_tag());
+    }
+
+    #[test]
+    fn required_tag_preserves_utf16_server_name() {
+        let name: Vec<u16> = "Lobby 🚀".encode_utf16().collect();
+        let expected: Vec<u16> = "[MODDED] Lobby 🚀".encode_utf16().collect();
+        let approved = ("https://mod.io/g/drg/m/c#5/6", ApprovalStatus::Approved);
+        assert_eq!(
+            meta(&[VERIFIED_A, approved], false).tagged_server_name(&name),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn untagged_session_keeps_original_name() {
+        let name: Vec<u16> = "Verified lobby".encode_utf16().collect();
+        assert_eq!(meta(&[VERIFIED_A], false).tagged_server_name(&name), None);
+        assert_eq!(meta(&[], false).tagged_server_name(&name), None);
+    }
+
+    #[test]
+    fn empty_name_still_gets_required_prefix() {
+        let expected: Vec<u16> = "[MODDED] ".encode_utf16().collect();
+        assert_eq!(meta(&[], true).tagged_server_name(&[]), Some(expected));
+    }
+
+    #[test]
+    fn sandbox_name_preserves_original_utf16_code_units() {
+        let local = ("local.pak", ApprovalStatus::Sandbox);
+        let name = [0xD800, 0x0061, 0x0000];
+        let mut expected: Vec<u16> = "[MODDED] ".encode_utf16().collect();
+        expected.extend_from_slice(&name);
+        assert_eq!(
+            meta(&[local], false).tagged_server_name(&name),
+            Some(expected)
+        );
     }
 
     #[test]

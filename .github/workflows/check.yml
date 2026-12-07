@@ -22,5 +22,8 @@ jobs:
       - name: Check clippy
         run: cargo clippy --all-features --all-targets -- -D warnings
 
+      - name: Test modded lobby identification
+        run: cargo test -p mint_lib modded_tag_tests --locked
+
       - name: Check rustfmt
         run: cargo fmt -- --check
