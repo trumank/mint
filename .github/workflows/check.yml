@@ -1,5 +1,21 @@
-on: [push, pull_request]
 name: Run checks
+
+on:
+  push:
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**/*.md'
+  pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**/*.md'
+  workflow_dispatch:
+
+# Cancel outdated runs on the same branch or PR, without cancelling release jobs
+# or a PR run when a push run starts.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   check:
@@ -22,11 +38,14 @@ jobs:
           cargo fmt --version
           cargo clippy --version
 
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check rustfmt
+        run: cargo fmt -- --check
+
       - name: Check clippy
         run: cargo clippy --all-features --all-targets -- -D warnings
 
       - name: Test modded lobby identification
         run: cargo test -p mint_lib modded_tag_tests --locked
-
-      - name: Check rustfmt
-        run: cargo fmt -- --check
