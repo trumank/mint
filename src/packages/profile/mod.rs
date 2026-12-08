@@ -1,28 +1,23 @@
 //! Portable profile bundles. Keep the existing profile JSON format intact, and
 //! use the shared package safety helpers for filenames, limits and hashing.
 //! Extraction is staged and verified before any profile is inserted into state.
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
-use crate::packages::{self as shared, ArchiveKind, Manifest};
-use crate::state::{ModData_v0_1_0 as Data, ModGroup, ModOrGroup};
+use crate::packages::{
+    self as shared, ArchiveKind, Manifest,
+    profile_document::{self, ProfileExport as ProfileDocument, ProfileValidation},
+};
+#[cfg(test)]
+use crate::state::ModGroup;
+use crate::state::{ModData_v0_1_0 as Data, ModOrGroup};
 
 const FORMAT: &str = "mintfixed-profile-package";
 const VERSION: u32 = 1;
 const DEFINITION: &str = "profile.json";
-
-#[derive(Clone, Serialize, Deserialize)]
-struct ProfileDocument {
-    format: String,
-    version: u32,
-    profile_name: String,
-    mods: Vec<ModOrGroup>,
-    groups: BTreeMap<String, ModGroup>,
-}
 
 pub(crate) struct PreparedExport {
     text: Vec<u8>,
@@ -56,59 +51,6 @@ impl Drop for ExtractedBundle {
             }
         }
     }
-}
-
-fn snapshot(data: &Data, profile_name: &str) -> Result<ProfileDocument, String> {
-    let profile = data
-        .profiles
-        .get(profile_name)
-        .ok_or("The active profile no longer exists")?;
-    let mut groups = BTreeMap::new();
-    for entry in &profile.mods {
-        if let ModOrGroup::Group { group_name, .. } = entry {
-            let group = data
-                .groups
-                .get(group_name)
-                .ok_or_else(|| format!("Profile refers to a missing group: {group_name}"))?;
-            groups.insert(group_name.clone(), group.clone());
-        }
-    }
-    Ok(ProfileDocument {
-        format: "mintfixed-profile-mod-list".into(),
-        version: 1,
-        profile_name: profile_name.to_owned(),
-        mods: profile.mods.clone(),
-        groups,
-    })
-}
-
-fn valid_document(doc: &ProfileDocument) -> Result<(), String> {
-    if doc.format != "mintfixed-profile-mod-list" || doc.version != 1 {
-        return Err("Unsupported profile definition format/version".into());
-    }
-    if doc.profile_name.trim().is_empty() || doc.profile_name.len() > 512 {
-        return Err("Invalid profile name in portable ZIP".into());
-    }
-    if doc.mods.len() > 100_000 || doc.groups.len() > 10_000 {
-        return Err("Profile definition has too many entries".into());
-    }
-    for entry in &doc.mods {
-        match entry {
-            ModOrGroup::Individual(mod_config) if mod_config.spec.url.trim().is_empty() => {
-                return Err("Profile contains an empty mod URL".into());
-            }
-            ModOrGroup::Group { group_name, .. } if !doc.groups.contains_key(group_name) => {
-                return Err(format!("Profile refers to missing group: {group_name}"));
-            }
-            _ => {}
-        }
-    }
-    for (name, group) in &doc.groups {
-        if name.trim().is_empty() || group.mods.iter().any(|m| m.spec.url.trim().is_empty()) {
-            return Err(format!("Invalid group definition: {name}"));
-        }
-    }
-    Ok(())
 }
 
 fn visit_urls_mut(
@@ -146,8 +88,8 @@ fn urls(document: &ProfileDocument) -> Vec<&str> {
 /// Snapshot the active profile before starting the worker thread. This includes
 /// disabled mods and members, not just those enabled for installation.
 pub(crate) fn prepare_export(data: &Data, profile_name: &str) -> Result<PreparedExport, String> {
-    let mut doc = snapshot(data, profile_name)?;
-    valid_document(&doc)?;
+    let mut doc = profile_document::snapshot_profile(data, profile_name)?;
+    profile_document::validate_profile(&doc, ProfileValidation::Portable)?;
     let mut sources: Vec<(PathBuf, String, u64)> = Vec::new();
     let mut seen: HashMap<String, String> = HashMap::new();
     let mut used_members = HashSet::new();
@@ -264,7 +206,7 @@ fn preview(path: &Path) -> Result<Preview, String> {
     )?;
     let doc: ProfileDocument = serde_json::from_str(&definition)
         .map_err(|e| format!("Invalid packaged profile definition: {e}"))?;
-    valid_document(&doc)?;
+    profile_document::validate_profile(&doc, ProfileValidation::Portable)?;
     if doc.profile_name != manifest.name {
         return Err("Profile name does not match manifest".into());
     }
@@ -308,7 +250,7 @@ pub(crate) fn require_mod_folder(
 ) -> Result<(), String> {
     let doc: ProfileDocument =
         serde_json::from_str(json).map_err(|e| format!("Invalid profile JSON: {e}"))?;
-    valid_document(&doc)?;
+    profile_document::validate_profile(&doc, ProfileValidation::Portable)?;
     let need_folder = urls(&doc).into_iter().any(|url| {
         (portable && url.starts_with(shared::PREFIX))
             || (!url.starts_with(shared::PREFIX)

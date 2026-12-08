@@ -1,7 +1,7 @@
 //! Profile export controls and background ZIP worker.
 use super::export_files::{ProfileExportKind, portable_profile_export_path, save_profile_export};
-use crate::gui::{ModData, ModOrGroup, profile_package};
-use std::collections::BTreeMap;
+use crate::gui::{ModData, profile_package};
+use crate::packages::profile_document;
 
 pub(in crate::gui) fn copy_options(
     ui: &mut egui::Ui,
@@ -132,29 +132,7 @@ pub(in crate::gui) fn copy_options(
                     });
                     Ok(urls)
                 }
-                ProfileExportKind::Json => {
-                    let profile = &mod_data.profiles[&selected];
-                    let groups: BTreeMap<&str, &crate::state::ModGroup> = profile
-                        .mods
-                        .iter()
-                        .filter_map(|entry| match entry {
-                            ModOrGroup::Group { group_name, .. } => mod_data
-                                .groups
-                                .get(group_name)
-                                .map(|group| (group_name.as_str(), group)),
-                            ModOrGroup::Individual(_) => None,
-                        })
-                        .collect();
-                    let payload = serde_json::json!({
-                        "format": "mintfixed-profile-mod-list",
-                        "version": 1,
-                        "profile_name": &selected,
-                        "mods": &profile.mods,
-                        "groups": groups,
-                    });
-                    serde_json::to_string_pretty(&payload)
-                        .map_err(|error| format!("Could not serialize profile JSON: {error}"))
-                }
+                ProfileExportKind::Json => profile_document::serialize_profile(mod_data, &selected),
             };
             feedback = Some(contents.and_then(|contents| {
                 // Only copy after the TXT file has been saved successfully.

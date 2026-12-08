@@ -45,6 +45,74 @@ fn sample() -> String {
 }
 
 #[test]
+fn shared_snapshot_json_export_preserves_disabled_mods_groups_and_overrides() {
+    let mut source = Data::default();
+    let mut document = parse_profile(&sample()).unwrap();
+    // Disabling a group is distinct from disabling its members.
+    if let ModOrGroup::Group { enabled, .. } = &mut document.mods[0] {
+        *enabled = false;
+    } else {
+        panic!("expected group");
+    }
+    if let ModOrGroup::Individual(member) = &mut document.mods[1] {
+        member.enabled = false;
+    } else {
+        panic!("expected individual");
+    }
+    source.groups.extend(document.groups.clone());
+    source.profiles.insert(
+        "Example".into(),
+        Profile {
+            id: crate::state::new_id(),
+            mods: document.mods.clone(),
+        },
+    );
+    let json = serialize_profile(&source, "Example").unwrap();
+    let roundtrip = parse_profile(&json).unwrap();
+    assert_eq!(roundtrip.profile_name, "Example");
+    assert_eq!(roundtrip.mods.len(), 2);
+    assert!(matches!(
+        &roundtrip.mods[0],
+        ModOrGroup::Group { enabled: false, .. }
+    ));
+    assert!(matches!(&roundtrip.mods[1], ModOrGroup::Individual(mc) if !mc.enabled));
+    let group = &roundtrip.groups["Tools"];
+    assert!(group.mods[0].enabled);
+    assert!(
+        matches!(&roundtrip.mods[0], ModOrGroup::Group { member_overrides, .. }
+        if !member_overrides.enabled(&group.mods[0]))
+    );
+
+    let mut imported = Data::default();
+    import_profile(&mut imported, &json, "Restored").unwrap();
+    let attached = &imported.profiles["Restored"].mods;
+    let group = &imported.groups["Tools"];
+    assert!(
+        matches!(&attached[0], ModOrGroup::Group { enabled: false, member_overrides, .. }
+        if !member_overrides.enabled(&group.mods[0]))
+    );
+    assert!(matches!(&attached[1], ModOrGroup::Individual(mc) if !mc.enabled));
+}
+
+#[test]
+fn validation_has_shared_rules_and_preserves_portable_specific_limits() {
+    let mut document = parse_profile(&sample()).unwrap();
+    document.profile_name = "P".repeat(513);
+    assert!(validate_profile(&document, ProfileValidation::Json).is_ok());
+    assert_eq!(
+        validate_profile(&document, ProfileValidation::Portable).unwrap_err(),
+        "Invalid profile name in portable ZIP"
+    );
+    document.profile_name = "Example".into();
+    document.groups.get_mut("Tools").unwrap().mods[0]
+        .spec
+        .url
+        .clear();
+    assert!(validate_profile(&document, ProfileValidation::Json).is_err());
+    assert!(validate_profile(&document, ProfileValidation::Portable).is_err());
+}
+
+#[test]
 fn preserves_order_settings_and_overrides_with_new_ids() {
     let input = sample();
     let old = parse_profile(&input).unwrap();
