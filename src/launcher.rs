@@ -92,7 +92,13 @@ try {
         let mut command = Command::new(powershell);
         command
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                SCRIPT,
+            ])
             .env("MINTFIXED_LAUNCHER_EXE", exe.as_os_str())
             .env_remove("MINTFIXED_LAUNCHER_TEST_FOLDER");
         if let Some(folder) = folder {
@@ -261,7 +267,9 @@ mod platform {
         let existing = existing_regular(&link)?;
         if let Some(bytes) = &existing {
             anyhow::ensure!(
-                std::str::from_utf8(bytes)?.lines().any(|line| line == MARKER),
+                std::str::from_utf8(bytes)?
+                    .lines()
+                    .any(|line| line == MARKER),
                 "An unrelated launcher already exists: {}",
                 link.display()
             );
