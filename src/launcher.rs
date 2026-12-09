@@ -60,7 +60,10 @@ if ($null -ne $existing) {
     }
     $previous = $wsh.CreateShortcut($link)
     if ($previous.Description -cne $marker) { throw 'An unrelated Mintfixed.lnk already exists.' }
-    if ($previous.TargetPath -ieq $target -and $previous.WorkingDirectory -ieq $working -and
+    $expectedTarget = (Get-Item -LiteralPath $target -ErrorAction Stop).FullName
+    $existingTarget = Get-Item -LiteralPath $previous.TargetPath -ErrorAction SilentlyContinue
+    if ($null -ne $existingTarget -and $existingTarget.FullName -ieq $expectedTarget -and
+        $previous.WorkingDirectory -ieq $working -and
         [string]::IsNullOrEmpty($previous.Arguments) -and
         ($previous.IconLocation -replace ',\s*0$', ',0') -ieq $icon) {
         [Console]::WriteLine('unchanged')

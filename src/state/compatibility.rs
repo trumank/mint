@@ -1003,7 +1003,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut state = State::init(Dirs::from_path(dir.path()).unwrap()).unwrap();
         let root = state.dirs.config_dir.clone();
-        let native_id = state.mod_data.profiles["default"].id.clone();
+        let native_profile = state.mod_data.active_profile.clone();
+        let native_id = state.mod_data.profiles[&native_profile].id.clone();
         let mut external = VersionAnnotatedModData::default();
         external
             .profiles
@@ -1018,7 +1019,7 @@ mod tests {
             .find(|path| fs::read(path).is_ok_and(|data| data == bytes))
             .unwrap();
         import_profiles_from(&mut state, &backup).unwrap();
-        assert_eq!(state.mod_data.profiles["default"].id, native_id);
+        assert_eq!(state.mod_data.profiles[&native_profile].id, native_id);
         assert!(
             state
                 .mod_data
