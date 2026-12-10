@@ -104,39 +104,54 @@
                     }
 
                     if let Some(info) = &info {
-                        let previous_spec = mc.spec.clone();
-                        ui.scope(|ui| {
-                            mod_list_style::tint_group_member_controls(ui, group_control_tint);
-                            egui::ComboBox::from_id_salt(row_index)
-                                .selected_text(
-                                    self.state
-                                        .store
-                                        .get_version_name(&mc.spec)
-                                        .unwrap_or_default(),
-                                )
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(
-                                        &mut mc.spec.url,
-                                        info.spec.url.to_string(),
+                        if info.provider == "file" {
+                            ui.scope(|ui| {
+                                mod_list_style::tint_group_member_controls(ui, group_control_tint);
+                                ui.add_enabled_ui(false, |ui| {
+                                    egui::ComboBox::from_id_salt(row_index)
+                                        .selected_text("latest")
+                                        .show_ui(ui, |_| {})
+                                        .response
+                                        .on_disabled_hover_text(
+                                            "Local files do not support version selection.",
+                                        );
+                                });
+                            });
+                        } else {
+                            let previous_spec = mc.spec.clone();
+                            ui.scope(|ui| {
+                                mod_list_style::tint_group_member_controls(ui, group_control_tint);
+                                egui::ComboBox::from_id_salt(row_index)
+                                    .selected_text(
                                         self.state
                                             .store
-                                            .get_version_name(&info.spec)
+                                            .get_version_name(&mc.spec)
                                             .unwrap_or_default(),
-                                    );
-                                    for version in info.versions.iter().rev() {
+                                    )
+                                    .show_ui(ui, |ui| {
                                         ui.selectable_value(
                                             &mut mc.spec.url,
-                                            version.url.to_string(),
+                                            info.spec.url.to_string(),
                                             self.state
                                                 .store
-                                                .get_version_name(version)
+                                                .get_version_name(&info.spec)
                                                 .unwrap_or_default(),
                                         );
-                                    }
-                                });
-                        });
+                                        for version in info.versions.iter().rev() {
+                                            ui.selectable_value(
+                                                &mut mc.spec.url,
+                                                version.url.to_string(),
+                                                self.state
+                                                    .store
+                                                    .get_version_name(version)
+                                                    .unwrap_or_default(),
+                                            );
+                                        }
+                                    });
+                            });
 
-                        ctx.needs_save |= mc.spec != previous_spec;
+                            ctx.needs_save |= mc.spec != previous_spec;
+                        }
 
                         ui.scope(|ui| {
                             mod_list_style::tint_group_member_controls(ui, group_control_tint);
