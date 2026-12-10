@@ -449,6 +449,7 @@
       "description": "Season 7 replacement for the original season settings."
     },
     {
+      "enabled": false,
       "original_name": "Vanity Restriction Eraser",
       "original": "https://mod.io/g/drg/m/vanity-restriction-eraser",
       "versions": [
@@ -468,7 +469,7 @@
       "replacement_name": "Vanity Eraser Fix",
       "action": "patch_above",
       "branch": "release",
-      "description": "Season 7 vanity settings patch. The original is required and the patch must be above it. Check the upstream build notes."
+      "description": "Retired upstream on 2026-12-10: Vanity Restriction Eraser 7.0 works on Season 7 without this patch. Update the original and remove the old fix."
     },
     {
       "original_name": "All Previous Campaigns Available",

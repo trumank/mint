@@ -383,12 +383,17 @@ mod tests {
     }
 
     #[test]
+    fn retired_vanity_eraser_fix_is_not_recommended() {
+        assert!(!pak_fix_rules().iter().any(|rule| {
+            rule.replacement.ends_with("/VanityEraserFix_P.pak")
+                || rule.original.as_deref()
+                    == Some("https://mod.io/g/drg/m/vanity-restriction-eraser")
+        }));
+    }
+
+    #[test]
     fn season_seven_rules_are_release_and_never_dependency_alternatives() {
-        for name in [
-            "Season Challenges Fix",
-            "Vanity Eraser Fix",
-            "All Campaigns List",
-        ] {
+        for name in ["Season Challenges Fix", "All Campaigns List"] {
             assert_eq!(rule(name).branch, GameBranch::Release);
         }
         let rule = rule("Season Challenges Fix");
