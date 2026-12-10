@@ -6,6 +6,7 @@ use super::pak_fix_identity::{
 use crate::gui::*;
 use mint_lib::mod_replacements::{GameBranch, PakFixAction, PakFixRule, pak_fix_rules};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone)]
 struct Recommendation {
@@ -22,6 +23,122 @@ struct Scan {
     generation: RequestID,
     profile_id: String,
     items: Vec<Recommendation>,
+}
+
+// A mutable upstream listing is only an existence gate. Downloads still use
+// the immutable catalogue URL and its expected Git blob identity and size.
+const UPSTREAM_CONTENTS: &str =
+    "https://api.github.com/repos/Elytras/drg-pakfixes/contents?ref=main";
+const UPSTREAM_MAX_AGE: Duration = Duration::from_secs(300);
+
+type UpstreamFiles = Arc<HashSet<String>>;
+
+#[derive(Clone)]
+struct UpstreamCheck {
+    generation: RequestID,
+    started: Instant,
+    result: Arc<OnceLock<Result<UpstreamFiles, String>>>,
+}
+
+#[derive(serde::Deserialize)]
+struct UpstreamEntry {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+fn upstream_paths(entries: Vec<UpstreamEntry>) -> HashSet<String> {
+    entries
+        .into_iter()
+        .filter(|entry| entry.kind == "file")
+        .map(|entry| entry.path)
+        .collect()
+}
+
+async fn fetch_upstream_files() -> Result<UpstreamFiles, String> {
+    let client = reqwest::Client::builder()
+        .user_agent("mintfixed")
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let response = client
+        .get(UPSTREAM_CONTENTS)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|error| error.to_string())?;
+    let entries = response
+        .json::<Vec<UpstreamEntry>>()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(Arc::new(upstream_paths(entries)))
+}
+
+fn upstream_has_fix(rule: &PakFixRule, files: &HashSet<String>) -> bool {
+    rule.replacement
+        .strip_prefix("https://github.com/Elytras/drg-pakfixes/raw/")
+        .and_then(|url| url.split_once('/'))
+        .is_some_and(|(_, path)| files.contains(path))
+}
+
+fn upstream_check_key() -> egui::Id {
+    egui::Id::new("elytras-pak-fix-upstream-check")
+}
+
+fn clear_upstream_check(ui: &Ui) {
+    ui.data_mut(|data| data.remove::<UpstreamCheck>(upstream_check_key()));
+}
+
+// Do not block the GUI, query on each frame, or recommend unconfirmed files.
+// A new scan gets a new check; a long-lived scan is refreshed periodically.
+fn upstream_files(ui: &mut Ui, generation: RequestID) -> Option<UpstreamFiles> {
+    let key = upstream_check_key();
+    let check = ui
+        .data(|data| data.get_temp::<UpstreamCheck>(key))
+        .filter(|check| {
+            check.generation == generation
+                && !(check.result.get().is_some_and(Result::is_ok)
+                    && check.started.elapsed() >= UPSTREAM_MAX_AGE)
+        })
+        .unwrap_or_else(|| {
+            let check = UpstreamCheck {
+                generation,
+                started: Instant::now(),
+                result: Arc::new(OnceLock::new()),
+            };
+            let result = check.result.clone();
+            let ctx = ui.ctx().clone();
+            let _handle = tokio::spawn(async move {
+                let _ = result.set(fetch_upstream_files().await);
+                ctx.request_repaint();
+            });
+            ui.data_mut(|data| data.insert_temp(key, check.clone()));
+            check
+        });
+
+    match check.result.get() {
+        Some(Ok(files)) => {
+            ui.ctx().request_repaint_after(
+                UPSTREAM_MAX_AGE.saturating_sub(check.started.elapsed()),
+            );
+            Some(files.clone())
+        }
+        Some(Err(error)) => {
+            ui.label("Could not verify PAK fixes upstream.")
+                .on_hover_text(error.as_str());
+            if ui.button("Retry PAK check").clicked() {
+                clear_upstream_check(ui);
+                ui.ctx().request_repaint();
+            }
+            None
+        }
+        None => {
+            ui.weak("Checking PAK fixes upstream...");
+            None
+        }
+    }
 }
 
 fn entries<'a>(
@@ -613,6 +730,7 @@ impl App {
         let profile_id = profile.id.clone();
         let key = ui.make_persistent_id(("pak-fix-recommendations", &profile_id));
         if !self.state.config.elytras_pak_fix_recommendations {
+            clear_upstream_check(ui);
             self.install_state.pak_fix_identities = None;
             ui.data_mut(|d| d.insert_temp(key.with("open"), false));
             return;
@@ -670,6 +788,16 @@ impl App {
                 ui.data_mut(|d| d.insert_temp(key.with("scan"), scan.clone()));
                 scan
             });
+        if scan.items.is_empty() {
+            ui.data_mut(|d| d.insert_temp(key.with("open"), false));
+            return;
+        }
+        let Some(files) = upstream_files(ui, generation) else {
+            return;
+        };
+        let mut scan = scan;
+        scan.items
+            .retain(|item| upstream_has_fix(item.rule, &files));
         if scan.items.is_empty() {
             ui.data_mut(|d| d.insert_temp(key.with("open"), false));
             return;
@@ -803,6 +931,7 @@ impl App {
             d.insert_temp(key.with("open"), open);
         });
         if recheck && selected.is_none() {
+            clear_upstream_check(ui);
             self.install_state.pak_fix_identities = None;
             ui.ctx().request_repaint();
             return;
@@ -883,6 +1012,44 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upstream_listing_only_accepts_existing_exact_paths() {
+        let (_, item) = recommendation(None, "Enemy Radar Fix");
+        let files = upstream_paths(
+            serde_json::from_str(
+                r#"[{"path":"EnemyRadarFix_P.pak","type":"file"},
+                    {"path":"CD2FrozenFix_P.pak","type":"dir"},
+                    {"path":"experimental/CombinedPresetsFix_P.pak","type":"file"}]"#,
+            )
+            .unwrap(),
+        );
+        assert!(upstream_has_fix(item.rule, &files));
+        let (_, removed) = recommendation(None, "CD2 Frozen Fix");
+        assert!(!upstream_has_fix(removed.rule, &files));
+        let (_, moved) = recommendation(None, "Combined Presets Fix");
+        assert!(!upstream_has_fix(moved.rule, &files));
+        assert!(!upstream_has_fix(item.rule, &HashSet::new()));
+    }
+
+    #[test]
+    fn upstream_filter_applies_to_new_fixes_and_updates_without_changing_pins() {
+        let (_, mut item) = recommendation(None, "Enemy Radar Fix");
+        let pinned = item.rule.replacement.clone();
+        let blob = item.rule.blob.oid.clone();
+        let mut update = item.clone();
+        update.update = true;
+        let mut items = vec![item.clone(), update];
+        let files = HashSet::from(["EnemyRadarFix_P.pak".to_owned()]);
+        items.retain(|entry| upstream_has_fix(entry.rule, &files));
+        assert_eq!(items.len(), 2);
+        assert!(items.iter().all(|entry| entry.rule.replacement == pinned));
+        assert!(items.iter().all(|entry| entry.rule.blob.oid == blob));
+        items.retain(|entry| upstream_has_fix(entry.rule, &HashSet::new()));
+        assert!(items.is_empty());
+        item.update = true;
+        assert!(!upstream_has_fix(item.rule, &HashSet::new()));
+    }
 
     // Use the real filename, but a local source rather than the GitHub URL.
     fn local_fix(rule: &PakFixRule) -> ModSpecification {
