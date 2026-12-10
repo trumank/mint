@@ -306,17 +306,25 @@ impl Record {
         if before.bundled_crash_reporter != desired.bundled_crash_reporter {
             reasons.push("Crash reporter setting changed".into());
         }
-        if before.bitfix_enabled != desired.bitfix_enabled {
-            reasons.push("Bitfix setting changed".into());
+        // Compare Bitfix scripts separately from normal mods, without changing
+        // the stored fingerprint or the pending-installation check.
+        let is_bitfix = |entry: &&Entry| {
+            crate::bitfix::is_patch_spec(&ModSpecification::new(entry.specification.clone()))
+        };
+        let (old_bitfix, old_mods): (Vec<_>, Vec<_>) = before.entries.iter().partition(is_bitfix);
+        let (new_bitfix, new_mods): (Vec<_>, Vec<_>) = desired.entries.iter().partition(is_bitfix);
+        if before.bitfix_enabled != desired.bitfix_enabled
+            || old_bitfix != new_bitfix
+            || (old_mods == new_mods && before.entries != desired.entries)
+        {
+            reasons.push("Bitfix changed".into());
         }
-        if before.entries != desired.entries {
-            let mut old = before
-                .entries
+        if old_mods != new_mods {
+            let mut old = old_mods
                 .iter()
                 .map(|e| &e.specification)
                 .collect::<Vec<_>>();
-            let mut new = desired
-                .entries
+            let mut new = new_mods
                 .iter()
                 .map(|e| &e.specification)
                 .collect::<Vec<_>>();
@@ -325,21 +333,18 @@ impl Record {
             if old != new {
                 reasons.push("Enabled mod selection changed".into());
             } else {
-                if before
-                    .entries
+                if old_mods
                     .iter()
                     .map(|e| &e.specification)
-                    .ne(desired.entries.iter().map(|e| &e.specification))
+                    .ne(new_mods.iter().map(|e| &e.specification))
                 {
                     reasons.push("Mod load order changed".into());
                 }
-                let mut old_versions = before
-                    .entries
+                let mut old_versions = old_mods
                     .iter()
                     .map(|e| (&e.specification, &e.resolved, &e.local_digest))
                     .collect::<Vec<_>>();
-                let mut new_versions = desired
-                    .entries
+                let mut new_versions = new_mods
                     .iter()
                     .map(|e| (&e.specification, &e.resolved, &e.local_digest))
                     .collect::<Vec<_>>();
@@ -678,13 +683,59 @@ mod tests {
         let reasons = record.reasons(&after, Some(components)).join("\n");
         for expected in [
             "DRG installation changed",
-            "Bitfix setting changed",
+            "Bitfix changed",
             "Crash reporter setting changed",
             "Enabled mod selection changed",
             "hook.dll",
         ] {
             assert!(reasons.contains(expected), "{reasons}");
         }
+    }
+
+    #[test]
+    fn installation_state_bitfix_changes_are_reported_separately() {
+        let mut before = fixture();
+        before.bitfix_enabled = true;
+        for name in ["first.lua", "https://example.test/second.LUA?download=1"] {
+            before.entries.push(Entry {
+                specification: name.into(),
+                resolved: None,
+                local_digest: Some([1; 32]),
+            });
+        }
+        let record = Record {
+            schema: SCHEMA,
+            fingerprint: before.clone(),
+            components: BTreeMap::new(),
+        };
+        let changes = |after: &Fingerprint| record.reasons(after, Some(BTreeMap::new()));
+
+        let mut after = before.clone();
+        after.entries.pop();
+        assert_eq!(changes(&after), ["Bitfix changed"]);
+
+        let mut after = before.clone();
+        after.entries.swap(2, 3);
+        assert_eq!(changes(&after), ["Bitfix changed"]);
+
+        let mut after = before.clone();
+        after.entries[2].local_digest = Some([2; 32]);
+        assert_eq!(changes(&after), ["Bitfix changed"]);
+
+        after.entries.remove(0);
+        assert_eq!(
+            changes(&after),
+            ["Bitfix changed", "Enabled mod selection changed"]
+        );
+
+        let mut after = before.clone();
+        after.bitfix_enabled = false;
+        after.entries.truncate(2);
+        assert_eq!(changes(&after), ["Bitfix changed"]);
+
+        let mut after = before.clone();
+        after.entries.swap(1, 2);
+        assert_eq!(changes(&after), ["Bitfix changed"]);
     }
 
     #[test]
