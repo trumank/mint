@@ -21,8 +21,8 @@ pub use self::orchestration::integrate;
 pub(crate) use self::orchestration::integrate_with_report;
 pub(crate) use self::pak_reader::PakSource;
 use self::patches::{
-    SPAWN_MODS_PATH, hook_pcb, patch, patch_modding_tab, patch_modding_tab_item,
-    patch_server_list_entry, patch_spawn_mods,
+    SPAWN_MODS_PATH, hook_pcb, keep_untagged_session, patch, patch_modding_tab,
+    patch_modding_tab_item, patch_server_list_entry, patch_spawn_mods,
 };
 pub use self::uninstall::uninstall;
 
