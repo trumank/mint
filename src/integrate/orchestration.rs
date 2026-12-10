@@ -612,6 +612,12 @@ pub(crate) fn integrate_with_report<P: AsRef<Path>>(
     };
     let mut spawn_mods_asset = spawn_mods.parse()?;
     patch_spawn_mods(&mut spawn_mods_asset)?;
+    // An untagged lobby (only Verified mods, no bitfix) must survive MI_SpawnMods' [MODDED] check.
+    let untagged = postcard::from_bytes::<mint_lib::mod_info::Meta>(&meta)
+        .is_ok_and(|meta| !meta.needs_modded_tag());
+    if untagged {
+        keep_untagged_session(&mut spawn_mods_asset)?;
+    }
     bundle.write_asset(spawn_mods_asset, SPAWN_MODS_PATH)?;
     for suffix in [".uasset", ".uexp"] {
         ownership.generated(

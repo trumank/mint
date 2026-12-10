@@ -14,4 +14,4 @@ pub(super) use self::modding_ui::{patch_modding_tab, patch_modding_tab_item};
 pub(super) use self::player_controller::hook_pcb;
 pub(super) use self::server_browser::patch_server_list_entry;
 pub(super) use self::server_rules::patch;
-pub(super) use self::spawn_mods::{SPAWN_MODS_PATH, patch_spawn_mods};
+pub(super) use self::spawn_mods::{SPAWN_MODS_PATH, keep_untagged_session, patch_spawn_mods};
