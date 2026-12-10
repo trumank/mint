@@ -32,12 +32,20 @@ const UPSTREAM_CONTENTS: &str =
 const UPSTREAM_MAX_AGE: Duration = Duration::from_secs(300);
 
 type UpstreamFiles = Arc<HashSet<String>>;
+type LocalFixes = HashMap<String, PathBuf>;
+
+#[derive(Clone)]
+struct AvailableFixes {
+    upstream: UpstreamFiles,
+    local: Arc<LocalFixes>,
+}
 
 #[derive(Clone)]
 struct UpstreamCheck {
     generation: RequestID,
+    folder: Option<PathBuf>,
     started: Instant,
-    result: Arc<OnceLock<Result<UpstreamFiles, String>>>,
+    result: Arc<OnceLock<Result<AvailableFixes, String>>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -83,6 +91,74 @@ fn upstream_has_fix(rule: &PakFixRule, files: &HashSet<String>) -> bool {
         .is_some_and(|(_, path)| files.contains(path))
 }
 
+// Discover loose files before displaying recommendations. Only exact current
+// blob identities qualify for reuse, even if the PAK has been renamed.
+fn scan_local_fixes(
+    folder: Option<&std::path::Path>,
+    rules: &[PakFixRule],
+) -> Result<LocalFixes, String> {
+    let Some(folder) = folder else {
+        return Ok(HashMap::new());
+    };
+    let folder = folder
+        .canonicalize()
+        .map_err(|error| format!("Invalid local mods folder: {error}"))?;
+    let entries = std::fs::read_dir(&folder)
+        .map_err(|error| format!("Could not read local mods folder: {error}"))?;
+    let mut paths = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .path()
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("pak"))
+        {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort();
+    let mut found = HashMap::new();
+    for path in paths {
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !metadata.is_file()
+            || !rules.iter().any(|rule| rule.blob.size == metadata.len())
+        {
+            continue;
+        }
+        let Ok((oid, size)) = git_blob(&path) else {
+            continue;
+        };
+        if let Some(rule) = rules
+            .iter()
+            .find(|rule| rule.blob.oid == oid && rule.blob.size == size)
+        {
+            // Prefer the canonical filename when both it and a renamed copy
+            // exist; otherwise keep the first deterministic matching path.
+            if path == fix_destination(&folder, rule)? {
+                found.insert(oid, path);
+            } else {
+                found.entry(oid).or_insert(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+fn unverified_named_fix(
+    rule: &PakFixRule,
+    spec: &ModSpecification,
+    identities: &Identities,
+) -> bool {
+    !spec.url.starts_with("http://")
+        && !spec.url.starts_with("https://")
+        && rule.is_fix(spec)
+        && fix_version(rule, spec, identities).is_none()
+}
+
 fn upstream_check_key() -> egui::Id {
     egui::Id::new("elytras-pak-fix-upstream-check")
 }
@@ -93,25 +169,45 @@ fn clear_upstream_check(ui: &Ui) {
 
 // Do not block the GUI, query on each frame, or recommend unconfirmed files.
 // A new scan gets a new check; a long-lived scan is refreshed periodically.
-fn upstream_files(ui: &mut Ui, generation: RequestID) -> Option<UpstreamFiles> {
+fn available_fixes(
+    ui: &mut Ui,
+    generation: RequestID,
+    folder: Option<&PathBuf>,
+) -> Option<AvailableFixes> {
     let key = upstream_check_key();
     let check = ui
         .data(|data| data.get_temp::<UpstreamCheck>(key))
         .filter(|check| {
             check.generation == generation
+                && check.folder.as_ref() == folder
                 && !(check.result.get().is_some_and(Result::is_ok)
                     && check.started.elapsed() >= UPSTREAM_MAX_AGE)
         })
         .unwrap_or_else(|| {
             let check = UpstreamCheck {
                 generation,
+                folder: folder.cloned(),
                 started: Instant::now(),
                 result: Arc::new(OnceLock::new()),
             };
             let result = check.result.clone();
+            let folder = check.folder.clone();
             let ctx = ui.ctx().clone();
             let _handle = tokio::spawn(async move {
-                let _ = result.set(fetch_upstream_files().await);
+                let local = tokio::task::spawn_blocking(move || {
+                    scan_local_fixes(folder.as_deref(), pak_fix_rules())
+                })
+                .await
+                .map_err(|error| format!("Local PAK scan failed: {error}"))
+                .and_then(|result| result);
+                let available = match local {
+                    Ok(local) => fetch_upstream_files().await.map(|upstream| AvailableFixes {
+                        upstream,
+                        local: Arc::new(local),
+                    }),
+                    Err(error) => Err(error),
+                };
+                let _ = result.set(available);
                 ctx.request_repaint();
             });
             ui.data_mut(|data| data.insert_temp(key, check.clone()));
@@ -120,13 +216,12 @@ fn upstream_files(ui: &mut Ui, generation: RequestID) -> Option<UpstreamFiles> {
 
     match check.result.get() {
         Some(Ok(files)) => {
-            ui.ctx().request_repaint_after(
-                UPSTREAM_MAX_AGE.saturating_sub(check.started.elapsed()),
-            );
+            ui.ctx()
+                .request_repaint_after(UPSTREAM_MAX_AGE.saturating_sub(check.started.elapsed()));
             Some(files.clone())
         }
         Some(Err(error)) => {
-            ui.label("Could not verify PAK fixes upstream.")
+            ui.label("Could not verify local or upstream PAK fixes.")
                 .on_hover_text(error.as_str());
             if ui.button("Retry PAK check").clicked() {
                 clear_upstream_check(ui);
@@ -135,7 +230,7 @@ fn upstream_files(ui: &mut Ui, generation: RequestID) -> Option<UpstreamFiles> {
             None
         }
         None => {
-            ui.weak("Checking PAK fixes upstream...");
+            ui.weak("Checking local and upstream PAK fixes...");
             None
         }
     }
@@ -211,6 +306,14 @@ fn collect(
         .iter()
         .filter(|rule| rule.branch == GameBranch::Release)
     {
+        // A manually added, same-named but unknown revision is not proof of
+        // identity. Avoid offering a second copy until the conflict is resolved.
+        if all_entries
+            .iter()
+            .any(|(_, mc)| unverified_named_fix(rule, &mc.spec, identities))
+        {
+            continue;
+        }
         let installed: Vec<_> = all_entries
             .iter()
             .filter_map(|(group, mc)| {
@@ -310,7 +413,9 @@ fn apply(
                     && *group == item.group.as_deref()
                     && mc.id == item.mod_id
                     && mc.spec == item.source;
-                !target && fix_version(rule, &mc.spec, identities).is_some()
+                !target
+                    && (fix_version(rule, &mc.spec, identities).is_some()
+                        || unverified_named_fix(rule, &mc.spec, identities))
             })
         {
             return Err(format!(
@@ -456,6 +561,7 @@ fn stage_fix(
     folder: &std::path::Path,
     rule: &PakFixRule,
     progress: &DownloadProgress,
+    local_only: bool,
 ) -> Result<StagedFix, String> {
     use std::io::{Read, Write};
     progress.check()?;
@@ -465,26 +571,41 @@ fn stage_fix(
     if !folder.is_dir() {
         return Err("Configure an existing local mods folder in Settings.".into());
     }
-    let mut destination = fix_destination(&folder, rule)?;
+    if rule.blob.size == 0 || rule.blob.size > MAX_FIX_BYTES {
+        return Err("Invalid pinned PAK fix size.".into());
+    }
+    let local = scan_local_fixes(Some(&folder), std::slice::from_ref(rule))?
+        .remove(&rule.blob.oid);
+    if local_only && local.is_none() {
+        return Err("The verified local PAK is no longer available. Recheck files.".into());
+    }
+    progress.check()?;
+    let mut destination = match &local {
+        Some(path) => path.clone(),
+        None => fix_destination(&folder, rule)?,
+    };
     let mut file = tempfile::NamedTempFile::new_in(&folder).map_err(|e| e.to_string())?;
-    let response = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(180))
-        .build()
-        .map_err(|e| e.to_string())?
-        .get(rule.replacement.as_str())
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("Could not download {}: {e}", rule.replacement_name))?;
-    if rule.blob.size == 0
-        || rule.blob.size > MAX_FIX_BYTES
-        || response
+    let source: Box<dyn Read> = if let Some(path) = &local {
+        Box::new(std::fs::File::open(path).map_err(|e| e.to_string())?)
+    } else {
+        let response = reqwest::blocking::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(180))
+            .build()
+            .map_err(|e| e.to_string())?
+            .get(rule.replacement.as_str())
+            .send()
+            .and_then(|r| r.error_for_status())
+            .map_err(|e| format!("Could not download {}: {e}", rule.replacement_name))?;
+        if response
             .content_length()
             .is_some_and(|len| len != rule.blob.size)
-    {
-        return Err("PAK fix size does not match the pinned Git blob.".into());
-    }
-    let mut response = response.take(rule.blob.size + 1);
+        {
+            return Err("PAK fix size does not match the pinned Git blob.".into());
+        }
+        Box::new(response)
+    };
+    let mut response = source.take(rule.blob.size + 1);
     let mut buffer = [0; 64 * 1024];
     let mut size = 0_u64;
     loop {
@@ -534,6 +655,9 @@ fn stage_fix(
             Err(e) => Err(e.to_string()),
         }
     };
+    if local.is_some() && reusable(&destination)? != Some(true) {
+        return Err("The verified local PAK changed during preparation. Recheck files.".into());
+    }
     if reusable(&destination)? == Some(false) {
         let stem = destination
             .file_name()
@@ -792,12 +916,13 @@ impl App {
             ui.data_mut(|d| d.insert_temp(key.with("open"), false));
             return;
         }
-        let Some(files) = upstream_files(ui, generation) else {
+        let folder = self.state.config.local_mod_folder.clone();
+        let Some(available) = available_fixes(ui, generation, folder.as_ref()) else {
             return;
         };
         let mut scan = scan;
         scan.items
-            .retain(|item| upstream_has_fix(item.rule, &files));
+            .retain(|item| upstream_has_fix(item.rule, &available.upstream));
         if scan.items.is_empty() {
             ui.data_mut(|d| d.insert_temp(key.with("open"), false));
             return;
@@ -815,7 +940,6 @@ impl App {
         }
         // Rendering must not probe the filesystem. The download worker
         // canonicalizes and validates this directory before network I/O.
-        let folder = self.state.config.local_mod_folder.clone();
         let downloading = self.pak_fix_downloading();
         let mut selected = None;
         let mut recheck = false;
@@ -861,7 +985,10 @@ impl App {
                             for (index, item) in scan.items.iter().enumerate() {
                                 let rule = item.rule;
                                 ui.push_id(index, |ui| {
-                                    let (kind, action) = if item.update {
+                                    let local = available.local.contains_key(&rule.blob.oid);
+                                    let (kind, action) = if local {
+                                        ("Local file available", "Use local fix")
+                                    } else if item.update {
                                         ("Update available", "Update fix PAK")
                                     } else {
                                         match rule.action {
@@ -970,12 +1097,13 @@ impl App {
             let worker_progress = progress.clone();
             let worker_folder = folder.clone();
             let rule = item.rule;
+            let local_only = available.local.contains_key(&rule.blob.oid);
             let ctx = ui.ctx().clone();
             let worker_ctx = ctx.clone();
             let tx = self.tx.clone();
             let handle = tokio::spawn(async move {
                 let result = tokio::task::spawn_blocking(move || {
-                    let staged = stage_fix(&worker_folder, rule, &worker_progress)?;
+                    let staged = stage_fix(&worker_folder, rule, &worker_progress, local_only)?;
                     worker_progress.check()?;
                     let identities = scan_identities(&specs);
                     worker_progress.check()?;
@@ -1051,6 +1179,50 @@ mod tests {
         assert!(!upstream_has_fix(item.rule, &HashSet::new()));
     }
 
+    #[test]
+    fn local_scan_detects_renamed_current_pak_and_prefers_canonical_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, item) = recommendation(None, "Combined Presets Fix");
+        let mut rule = item.rule.clone();
+        let renamed = dir.path().join("manual-download.PAK");
+        std::fs::write(&renamed, b"known contents").unwrap();
+        let (oid, size) = git_blob(&renamed).unwrap();
+        rule.blob.oid = oid.clone();
+        rule.blob.size = size;
+        let canonical = fix_destination(dir.path(), &rule).unwrap();
+        std::fs::write(&canonical, b"wrong contents").unwrap();
+        let scan = || scan_local_fixes(Some(dir.path()), std::slice::from_ref(&rule)).unwrap();
+        assert_eq!(scan()[&oid], renamed.canonicalize().unwrap());
+        std::fs::copy(&renamed, &canonical).unwrap();
+        assert_eq!(scan()[&oid], canonical.canonicalize().unwrap());
+        std::fs::remove_file(renamed).unwrap();
+        std::fs::write(canonical, b"wrong contents").unwrap();
+        assert!(scan().is_empty());
+    }
+
+    #[test]
+    fn unverified_manual_profile_fix_is_a_conflict_not_an_identity() {
+        let (_, item) = recommendation(None, "Combined Presets Fix");
+        let spec = local_fix(item.rule);
+        assert!(unverified_named_fix(item.rule, &spec, &HashMap::new()));
+        let identities = HashMap::from([(spec.url.clone(), item.rule.blob.oid.clone())]);
+        assert!(!unverified_named_fix(item.rule, &spec, &identities));
+        assert!(!unverified_named_fix(
+            item.rule,
+            &ModSpecification::new("other.pak".into()),
+            &HashMap::new(),
+        ));
+    }
+
+    #[test]
+    fn local_only_action_never_downloads_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, item) = recommendation(None, "Combined Presets Fix");
+        let error = stage_fix(dir.path(), item.rule, &DownloadProgress::default(), true)
+            .unwrap_err();
+        assert!(error.contains("verified local PAK is no longer available"));
+    }
+
     // Use the real filename, but a local source rather than the GitHub URL.
     fn local_fix(rule: &PakFixRule) -> ModSpecification {
         ModSpecification::new(
@@ -1112,7 +1284,7 @@ mod tests {
         std::fs::create_dir(&folder).unwrap();
         std::fs::remove_dir(&folder).unwrap();
         let (_, item) = recommendation(None, "Enemy Radar Fix");
-        let error = stage_fix(&folder, item.rule, &DownloadProgress::default()).unwrap_err();
+        let error = stage_fix(&folder, item.rule, &DownloadProgress::default(), false).unwrap_err();
         assert!(error.starts_with("Invalid local mods folder:"), "{error}");
         assert!(!folder.exists());
     }
@@ -1123,7 +1295,7 @@ mod tests {
         let folder = dir.path().join("mods");
         std::fs::write(&folder, b"keep me").unwrap();
         let (_, item) = recommendation(None, "Enemy Radar Fix");
-        let error = stage_fix(&folder, item.rule, &DownloadProgress::default()).unwrap_err();
+        let error = stage_fix(&folder, item.rule, &DownloadProgress::default(), false).unwrap_err();
         assert!(error.contains("existing local mods folder"), "{error}");
         assert_eq!(std::fs::read(&folder).unwrap(), b"keep me");
     }
