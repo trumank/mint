@@ -197,6 +197,10 @@ Every bundled PAK URL is pinned to a full 40-character lowercase Git commit ID.
 The current snapshot is [Elytras `e60f025`](https://github.com/Elytras/drg-pakfixes/commit/e60f02563d798aa9ec511dbf4242b9a527833b9f).
 This snapshot adds CD2 Fast JSON (18f1) and DRGLib Fast JSON (4.8.1).
 All previously catalogued PAKs retain their exact blob identities.
+The exact distribution filename `custom-difficulty2-update-18.zip` (and its
+normalized PAK equivalent) is also matched by the CD2 Fast JSON and Veteran
+rules as a local override; upstream lists 18f1 and compatibility with Update 18
+has not been verified in game.
 Base-game-only fixes are not mod-specific recommendations.
 Branches, tags and shortened commit IDs are rejected. When updating compatibility
 rules, check the README at the new commit and update the matching PAK URLs,

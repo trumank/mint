@@ -101,14 +101,15 @@
         "Custom Difficulty 2 v18f1",
         "CD2 18f1",
         "CD2 Update 18f1",
-        "Custom Difficulty 2 Update 18f1"
+        "Custom Difficulty 2 Update 18f1",
+        "custom-difficulty2-update-18"
       ],
       "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/CD2VeteranFix_P.pak",
       "blob": { "oid": "0b37a8127361d8106fbbeb352f2e89aa7c7aade5", "size": 9079 },
       "replacement_name": "CD2 Veteran Fix",
       "action": "patch_above",
       "branch": "release",
-      "description": "Announces replacement enemies as spawned. Keep the original mod."
+      "description": "Announces replacement enemies as spawned. Upstream lists 18f1; compatibility with the Update 18 distribution is unverified. Keep the original mod."
     },
     {
       "original_name": "Custom Difficulty 2",
@@ -120,14 +121,15 @@
         "Custom Difficulty 2 v18f1",
         "CD2 18f1",
         "CD2 Update 18f1",
-        "Custom Difficulty 2 Update 18f1"
+        "Custom Difficulty 2 Update 18f1",
+        "custom-difficulty2-update-18"
       ],
       "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/CD2FastJson_P.pak",
       "blob": { "oid": "437e45a47642bd1af28d53ba40ffa166eca37a25", "size": 8301 },
       "replacement_name": "CD2 Fast JSON",
       "action": "patch_above",
       "branch": "release",
-      "description": "Speeds up CD2 18f1 JSON parsing by 4 to 8 times on large files while preserving parser behavior. Keep the original mod."
+      "description": "Speeds up CD2 JSON parsing by 4 to 8 times on large files while preserving parser behavior. Upstream lists 18f1; compatibility with the Update 18 distribution is unverified. Keep the original mod."
     },
     {
       "original_name": "Colorful Sugar",
