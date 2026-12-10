@@ -1,14 +1,23 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod launcher;
+
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+
+#[cfg(windows)]
+mod startup_console;
 
 use anyhow::{Context, Result, anyhow};
 use clap::{Parser, Subcommand};
 use tracing::{debug, info};
 
-use mint::mod_lints::{LintId, run_lints};
+use mint::mod_lints::{LintId, is_lintable_spec, run_lints};
 use mint::providers::ProviderFactory;
 use mint::{
     Dirs, MintError, resolve_ordered_with_provider_init,
+    resolve_selection_and_integrate_with_provider_init,
     resolve_unordered_and_integrate_with_provider_init,
 };
 use mint::{gui::gui, providers::ModSpecification, state::State};
@@ -84,7 +93,7 @@ enum Action {
 }
 
 #[derive(Parser, Debug)]
-#[command(author, version=mint_lib::built_info::GIT_VERSION.unwrap())]
+#[command(author, name = "mintfixed", version = mint_lib::built_info::cli_version())]
 struct Args {
     #[command(subcommand)]
     action: Option<Action>,
@@ -95,25 +104,71 @@ struct Args {
 }
 
 fn main() -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        // Try to enable ANSI code support on Windows 10 for console. If it fails, then whatever
-        // *shrugs*.
-        let _res = ansi_term::enable_ansi_support();
-    }
-
+    #[cfg(windows)]
+    let args = Args::try_parse().unwrap_or_else(|error| {
+        startup_console::attach_parent();
+        error.exit()
+    });
+    #[cfg(not(windows))]
     let args = Args::parse();
 
-    let dirs = args
+    #[cfg(windows)]
+    let cli = matches!(
+        &args.action,
+        Some(Action::Integrate(_) | Action::Profile(_) | Action::Lint(_))
+    );
+    #[cfg(windows)]
+    if cli {
+        startup_console::attach_parent();
+    }
+
+    #[cfg(windows)]
+    {
+        let result = run(args);
+        if !cli && let Err(error) = &result {
+            // Startup errors must remain visible even without a console.
+            let _ = rfd::MessageDialog::new()
+                .set_title("Mintfixed error")
+                .set_description(format!("{error:#}"))
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    run(args)
+}
+
+fn run(args: Args) -> Result<()> {
+    let mut dirs = args
         .appdata
         .as_ref()
         .map(Dirs::from_path)
-        .unwrap_or_else(Dirs::default_xdg)?;
+        .unwrap_or_else(mint::appdata_location::default_dirs)?;
 
     unsafe { std::env::set_var("RUST_BACKTRACE", "1") };
 
+    mint::appdata_location::activate(&mut dirs, args.appdata.is_some())?;
+    #[cfg(windows)]
+    let console_error = if matches!(&args.action, None | Some(Action::Launch(_))) {
+        startup_console::open_if_enabled(&dirs.config_dir).err()
+    } else {
+        None
+    };
     let _guard = mint_lib::setup_logging(dirs.data_dir.join("mint.log"), "mint")?;
+    #[cfg(windows)]
+    if let Some(error) = console_error {
+        tracing::warn!(%error, "could not open startup console");
+    }
     debug!("logging setup complete");
+    info!("version: {}", mint_lib::built_info::version());
+    info!(
+        "source: commit={:?} tag={:?} distance={:?} modified={}",
+        mint_lib::built_info::COMMIT_SHA,
+        mint_lib::built_info::BASE_TAG,
+        mint_lib::built_info::COMMITS_SINCE_TAG,
+        mint_lib::built_info::MODIFIED,
+    );
 
     info!("config dir = {}", dirs.config_dir.display());
     info!("cache dir = {}", dirs.cache_dir.display());
@@ -125,7 +180,10 @@ fn main() -> Result<()> {
 
     debug!(?args);
 
-    match args.action {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    launcher::register_on_startup(args.action.is_none(), args.appdata.is_some());
+
+    let result: Result<()> = match args.action {
         Some(Action::Integrate(action)) => rt.block_on(async {
             action_integrate(dirs, action).await?;
             Ok(())
@@ -135,9 +193,6 @@ fn main() -> Result<()> {
             Ok(())
         }),
         Some(Action::Launch(action)) => {
-            std::thread::spawn(move || {
-                rt.block_on(std::future::pending::<()>());
-            });
             gui(dirs, Some(action.args))?;
             Ok(())
         }
@@ -146,13 +201,31 @@ fn main() -> Result<()> {
             Ok(())
         }),
         None => {
-            std::thread::spawn(move || {
-                rt.block_on(std::future::pending::<()>());
-            });
             gui(dirs, None)?;
             Ok(())
         }
+    };
+    result?;
+
+    // The multithreaded Tokio runtime runs GUI tasks on its own workers.
+    // Drop it after the GUI returns, so async tasks are cancelled and blocking
+    // tasks have completed before restarting.
+    drop(_enter);
+    drop(rt);
+    drop(_guard);
+
+    if let Some(executable) = mint::appdata_location::restart_executable() {
+        // Relaunch into the ordinary GUI, not the previous `launch` action.
+        // Preserve the explicit appdata argument when restarting for self-update.
+        let mut command = std::process::Command::new(executable);
+        if let Some(appdata) = args.appdata {
+            command.arg("--appdata").arg(appdata);
+        }
+        let _child = command
+            .spawn()
+            .with_context(|| format!("Failed to restart {}", executable.display()))?;
     }
+    Ok(())
 }
 
 #[tracing::instrument(skip(state))]
@@ -216,12 +289,14 @@ async fn action_integrate_profile(dirs: Dirs, action: ActionIntegrateProfile) ->
     let game_pak_path = get_pak_path(&state, &action.fsd_pak)?;
     debug!(?game_pak_path);
 
-    let mut mods = Vec::new();
-    state.mod_data.for_each_enabled_mod(&action.profile, |mc| {
-        mods.push(mc.spec.clone());
-    });
+    let mods = state
+        .mod_data
+        .try_ordered_install_entries(&action.profile)?;
+    for warning in state.profile_version_warnings(&action.profile) {
+        tracing::warn!("{warning}");
+    }
 
-    resolve_unordered_and_integrate_with_provider_init(
+    resolve_selection_and_integrate_with_provider_init(
         game_pak_path,
         &mut state,
         &mods,
@@ -237,10 +312,18 @@ async fn action_lint(dirs: Dirs, action: ActionLint) -> Result<()> {
     let game_pak_path = get_pak_path(&state, &action.fsd_pak)?;
     debug!(?game_pak_path);
 
+    state
+        .mod_data
+        .validate_profile_references(&action.profile)?;
     let mut mods = Vec::new();
     state.mod_data.for_each_mod(&action.profile, |mc| {
-        mods.push(mc.spec.clone());
+        if is_lintable_spec(&mc.spec) {
+            mods.push(mc.spec.clone());
+        }
     });
+    if mods.is_empty() {
+        return Err(anyhow!("No lintable mods in this profile"));
+    }
 
     let mod_paths = resolve_ordered_with_provider_init(&mut state, &mods, init_provider).await?;
 

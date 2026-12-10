@@ -1,0 +1,18 @@
+{
+  "enabled": true,
+  "profile": "Starter",
+  "items": [
+    {
+      "type": "group",
+      "name": "Mod Management",
+      "color": "blue",
+      "description": "Contains in-game mod management and configuration tools.",
+      "mods": [
+        {
+          "url": "https://mod.io/g/drg/m/elytras-mod-manager",
+          "description": "The recommended in-game mod manager, optimized for use with Mintfixed. Provides a fast, reliable, and feature-rich interface for managing your mod settings. Press F7 in-game to open it."
+        }
+      ]
+    }
+  ]
+}

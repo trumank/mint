@@ -1,12 +1,22 @@
+#[path = "archives/archive_multiple_paks.rs"]
 mod archive_multiple_paks;
+#[path = "archives/archive_only_non_pak_files.rs"]
 mod archive_only_non_pak_files;
+#[path = "assets/asset_register_bin.rs"]
 mod asset_register_bin;
+#[path = "conflicts/conflicting_mods.rs"]
 mod conflicting_mods;
+#[path = "archives/empty_archive.rs"]
 mod empty_archive;
+#[path = "assets/non_asset_files.rs"]
 mod non_asset_files;
+#[path = "archives/outdated_pak_version.rs"]
 mod outdated_pak_version;
+#[path = "assets/shader_files.rs"]
 mod shader_files;
+#[path = "assets/split_asset_pairs.rs"]
 mod split_asset_pairs;
+#[path = "assets/unmodified_game_assets.rs"]
 mod unmodified_game_assets;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +41,12 @@ use self::split_asset_pairs::SplitAssetPairsLint;
 use self::unmodified_game_assets::UnmodifiedGameAssetsLint;
 use crate::mod_lints::conflicting_mods::ConflictingModsLint;
 use crate::providers::{ModSpecification, ReadSeek};
+
+/// Whether a profile entry is eligible for archive and asset linting.
+/// Bitfix scripts must be excluded before resolving or fetching mods.
+pub fn is_lintable_spec(spec: &ModSpecification) -> bool {
+    !crate::bitfix::is_patch_spec(spec)
+}
 
 #[derive(Debug, Snafu)]
 pub enum LintError {
@@ -61,6 +77,13 @@ impl LintCtxt {
         fsd_pak_path: Option<PathBuf>,
     ) -> Result<Self, LintError> {
         trace!("LintCtxt::init");
+        // Bitfix `.lua` scripts sit in the profile beside the mods but are not archives: opened as a
+        // pak they fail every version ("found magic of 0x20202020") and abort the whole lint run.
+        // Integration already sets them apart the same way.
+        let mods = mods
+            .into_iter()
+            .filter(|(spec, _)| is_lintable_spec(spec))
+            .collect();
         Ok(Self { mods, fsd_pak_path })
     }
 
@@ -325,4 +348,63 @@ pub fn run_lints(
     }
 
     Ok(lint_report)
+}
+
+#[cfg(test)]
+mod bitfix_script_tests {
+    use super::*;
+
+    #[test]
+    fn lint_eligibility_handles_local_and_remote_scripts() {
+        for url in [
+            "D:/mods/missing.lua",
+            "https://example.invalid/fix.LUA?download=1#fragment",
+            "https://example.invalid/fix.lua#fragment",
+        ] {
+            assert!(!is_lintable_spec(&ModSpecification::new(url.into())));
+        }
+        for url in [
+            "D:/mods/SomeMod.pak",
+            "https://example.invalid/mod.zip?file=fix.lua",
+            "https://mod.io/g/drg/m/example",
+        ] {
+            assert!(is_lintable_spec(&ModSpecification::new(url.into())));
+        }
+    }
+
+    #[test]
+    fn lint_run_ignores_missing_lua_and_checks_real_pak() {
+        let tmp = tempfile::tempdir().unwrap();
+        let missing = tmp.path().join("missing.lua");
+        let pak = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test_assets/lints/A.pak");
+        let pak_spec = ModSpecification::new("A.pak".into());
+        let mods = IndexSet::from_iter([
+            (
+                ModSpecification::new(missing.to_string_lossy().into_owned()),
+                missing,
+            ),
+            (pak_spec.clone(), pak),
+        ]);
+        let report = run_lints(&BTreeSet::from([LintId::ASSET_REGISTRY_BIN]), mods, None).unwrap();
+        assert!(
+            report
+                .asset_register_bin_mods
+                .unwrap()
+                .contains_key(&pak_spec)
+        );
+    }
+
+    #[test]
+    fn lint_ctxt_skips_bitfix_scripts() {
+        let mods: IndexSet<_> = [
+            ("https://example.invalid/fix.lua?x=1", "fix.lua"),
+            ("D:/mods/SomeMod.pak", "SomeMod.pak"),
+        ]
+        .into_iter()
+        .map(|(u, p)| (ModSpecification::new(u.into()), PathBuf::from(p)))
+        .collect();
+        let lcx = LintCtxt::init(mods, None).unwrap();
+        assert_eq!(lcx.mods.len(), 1);
+        assert_eq!(lcx.mods[0].0.url, "D:/mods/SomeMod.pak");
+    }
 }

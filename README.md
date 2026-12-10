@@ -1,105 +1,65 @@
-# mint
+# Mintfixed
 
-3rd party mod integration tool for Deep Rock Galactic to download and integrate mods completely
-externally of the game. This enables more stable mod usage as well as offline mod usage. Works for
-both Steam and Microsoft Store versions.
+**An actively maintained fork of [MINT](https://github.com/trumank/mint), the external mod manager for Deep Rock Galactic.**
 
-<img alt="Graphical User Interface" src="https://github.com/trumank/mint/assets/1144160/0305419f-a2af-4349-9d63-12e19d97102f">
+## Installation
 
-Mods are added via URL to a .pak or .zip containing a .pak. Mods can also be pulled from mod.io.
-Examples:
+**[Mintfixed Installation Guide](https://mod.io/g/drg/r/mint-installation-usage-guide-mintfixed)**
 
- - `C:\Path\To\Local\Mod.zip`
- - `https://example.org/some-online-mod-repository/public-mod.pak`
- - `https://mod.io/g/drg/m/sandbox-utilities`
+- [Download the latest stable release](https://github.com/Wasserkleber/mintfixed/releases/latest)
+- [All releases and prereleases](https://github.com/Wasserkleber/mintfixed/releases)
 
-Mods from mod.io will require an OAuth token which can be obtained from <https://mod.io/me/access>
-when prompted.
+Mintfixed supports the Steam and Microsoft Store / Xbox app PC versions of Deep Rock Galactic on Windows, as well as native Linux x86_64 builds for Steam installations running DRG through Proton (glibc 2.35 or newer). Linux/Proton support is experimental.
 
-Most mods work just as if they were loaded via the official integration, but there are still some
-behavioural differences. If a mod is crashing or otherwise behaving differently than when using the
-official integration, *please* create an
-[issue](https://github.com/trumank/mint/issues/new) so it can be addressed.
+## About
 
-For more details, please consult our [user guide](https://github.com/trumank/mint/wiki).
+Mintfixed lets you download, organize, and install mods independently of Deep Rock Galactic's built-in mod integration. It extends MINT with advanced mod management, improved performance, compatibility fixes, and integrated crash diagnostics.
 
-## Usage
+## Features
 
-This section assumes that you are on Windows and is using the steam version of DRG, working with
-either local `.pak`s or mod.io mods.
+### Mod management
 
-First, download the [latest release](https://github.com/trumank/mint/releases/latest)
-compatible with your architecture. For windows, this will be the
-`mint-x86_64-pc-windows-msvc.zip`. Extract this to anywhere you'd like to keep the
-executable.
+- Collapsible, reusable mod groups with custom colors and individual or group-wide toggles.
+- Profile and group management, including import, export, and duplication.
+- Portable ZIP bundles with support for local mod files.
+- Drag-and-drop ordering, multi-selection, undo/redo, search, and sorting.
+- Bulk local mod import and configurable storage locations.
+- Dependency warnings, mod replacement recommendations, and improved handling of unavailable mods.
 
-Then, we'll need to perform some first-time setup.
+### Crash diagnostics & compatibility
 
-### First Time Setup
+- Integrated [BP-Crash-Reporter](https://github.com/Elytras/BP-Crash-Reporter) with Blueprint and native crash diagnostics.
+- Suspected mod attribution, crash notifications, and crash history.
+- Blueprint compatibility checks and mod linting.
+- Optional Elytras PAK fixes and Bitfix Lua script integration.
+- Experimental Proton crash attribution.
 
-We need to provide the tool with the path to `FSD-WindowsNoEditor.pak` and a mod.io OAuth token if
-you want to use mod.io mods. These can be configured in the settings menu (cogwheel located in the
-bottom toolbar).
+### Performance & usability
 
-<img alt="Settings menu" src="https://github.com/trumank/mint/assets/1144160/b009a74c-b13a-4b84-95f9-4c59c6debb62">
+- Reduced idle CPU usage and faster mod integration.
+- Improved mod.io downloads, caching, and error handling.
+- Better support for large mod profiles and offline use.
+- Custom in-game mod menu; no `-disablemodding` launch option required.
+- Modernized interface, integrated help, and quick access to logs and diagnostics.
 
-#### Locating the DRG `FSD-WindowsNoEditor.pak`
+## Help & support
 
-If the tool fails to detect your DRG installation, then you can manually browse to add the path to
-`FSD-WindowsNoEditor.pak`.
+- **[PDRG Discord community](https://discord.gg/GMJGEpqwYE)** — get help with Mintfixed and modded DRG.
+- **[Report a bug](https://github.com/Wasserkleber/mintfixed/issues/new?title=%5BBug%5D%20)** or **[request a feature](https://github.com/Wasserkleber/mintfixed/issues/new?title=%5BFeature%5D%20)** on GitHub.
+- Alternatively, contact **Wasserkleber** or **math.h** directly on Discord.
 
-This file is located under the `FSD` folder inside your DRG installation directory, e.g.
+When reporting a problem, include your Mintfixed version, operating system, DRG platform, steps to reproduce, and relevant logs or crash reports. These are available under **Help → Logs & diagnostics**. Remove access tokens and other private information before sharing files.
 
-```
-E:\SteamLibrary\steamapps\common\Deep Rock Galactic\FSD\FSD-WindowsNoEditor.pak
-```
+## Credits
 
-#### Adding a mod.io OAuth Token
+Mintfixed builds upon the work of several open-source projects:
 
-Inside the settings menu, there is a modio setting (cogwheel). If you click on that, it will prompt
-for an mod.io OAuth token.
+- **[trumank/MINT](https://github.com/trumank/mint)** — the original external mod manager for Deep Rock Galactic.
+- **[trumank/bitfix](https://github.com/trumank/bitfix)** — Lua-scriptable runtime binary patcher.
+- **[Elytras/BP-Crash-Reporter](https://github.com/Elytras/BP-Crash-Reporter)** — Unreal Engine 4 crash reporting with Blueprint diagnostics.
 
-To generate a mod.io OAuth token, you'll need to visit <https://mod.io/me/access>. You'll need to
-accept the API terms and conditions.
+Special thanks to the original developers, contributors, testers, and modding community for making continued development possible.
 
-<img alt="mod.io Access page" src="https://github.com/trumank/mint/assets/1144160/2aeb6135-71c2-4c3c-8979-49e84b276bed">
+## License
 
-Then, you'll need to add a new client under OAuth Access, call it e.g. "DRG Mod Integration".
-
-For that client, create a new token named e.g. "modio-access" with Read-only scope. Copy the token
-into the integration tool's prompt.
-
-### Adding Mods
-
-After these steps, you can now add local mods or mod.io mods.
-
-#### Adding mod.io mods
-
-Copy the URL to the mod into the "Add mods..." field and hit enter.
-
-You can obtain a list of your subscribed mods list using the "Copy Mod URLs"
-button via [A Better Modding Menu](https://mod.io/g/drg/m/a-better-modding-menu)
-in game:
-
-![Copy Mod URLs](https://github.com/trumank/mint/assets/1144160/375f441f-4762-4549-a241-1b54ed391b2f)
-
-#### Adding a local mod
-
-You can either drag and drop a local `.pak` file on to the tool window, or add the path to the
-local `.pak` in the same "Add mods..." field.
-
-### Updating Cache
-
-The versioned mod.io mods are *cached*. If you want to update to the latest version of your mods,
-you'll need to press the "Update cache" button.
-
-### Installing/uninstalling mods
-
-Once you are happy with your mod profile, you can install the mods by pressing the "Install mods"
-button, and uninstall them with the "Uninstall mods" button. **This must be done while the game is
-closed.**
-
-## Using integrated mod support again
-
-If you want to go back to the integrated mod support again, you must uninstall the mods installed by
-mint. Then, launch the game normally.
+Existing code retains its applicable licenses, including the original [MINT MIT license](LICENSE). Under the standing prospective policy, eligible new original contributions by rights holders with a valid pre-publication authorization are designated under the [Mintfixed Lobby Transparency License 1.0](LICENSE-MINTFIXED) without individual commit notices. Upstream and third-party components retain their respective licenses. See [LICENSING.md](LICENSING.md) for the cutoff and coverage rules, [MLTL-AUTHORIZATIONS.md](MLTL-AUTHORIZATIONS.md) for authorization records, and [CONTRIBUTING.md](CONTRIBUTING.md) before submitting code.

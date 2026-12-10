@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mintfixed
+Comment=Deep Rock Galactic mod manager
+Exec=mintfixed
+Icon=mintfixed
+Terminal=false
+Categories=Game;Utility;
+StartupWMClass=mintfixed

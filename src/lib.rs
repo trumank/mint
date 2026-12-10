@@ -1,16 +1,19 @@
 #![feature(if_let_guard)]
-
+pub mod appdata_location;
+mod bitfix;
+mod crash_context;
+mod crash_reporter;
 pub mod gui;
+mod installation;
 pub mod integrate;
+mod mod_identity;
 pub mod mod_lints;
+mod packages;
 pub mod providers;
 pub mod state;
 
 use std::ops::Deref;
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 use fs_err as fs;
@@ -106,23 +109,32 @@ pub async fn resolve_unordered_and_integrate<P: AsRef<Path>>(
     mod_specs: &[ModSpecification],
     update: bool,
 ) -> Result<(), IntegrationError> {
-    let mods = state.store.resolve_mods(mod_specs, update).await?;
+    let entries = state::InstallEntry::requested(mod_specs);
+    resolve_selection_and_integrate(game_path, state, &entries, update).await
+}
 
-    let mods_set = mod_specs
+async fn resolve_selection_and_integrate<P: AsRef<Path>>(
+    game_path: P,
+    state: &State,
+    entries: &[state::InstallEntry],
+    update: bool,
+) -> Result<(), IntegrationError> {
+    let entries: Vec<_> = entries
         .iter()
-        .flat_map(|m| [&mods[m].spec.url, &mods[m].resolution.url.0])
-        .collect::<HashSet<_>>();
+        .filter(|entry| state.config.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
+        .cloned()
+        .collect();
+    let mod_specs: Vec<_> = entries
+        .iter()
+        .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
+        .map(|entry| entry.spec.clone())
+        .collect();
+    let mods = state.store.resolve_mods(&mod_specs, update).await?;
+    let selection = installation::validation::select_installation_inputs(&entries, &mods)?;
+    let to_integrate = selection.mods;
 
-    // TODO need more rebust way of detecting whether dependencies are missing
-    let missing_deps = mod_specs
-        .iter()
-        .flat_map(|m| {
-            mods[m]
-                .suggested_dependencies
-                .iter()
-                .filter_map(|m| (!mods_set.contains(&m.url)).then_some(&m.url))
-        })
-        .collect::<HashSet<_>>();
+    let missing_deps =
+        installation::validation::missing_dependencies(mod_specs.iter().map(|spec| &mods[spec]));
     if !missing_deps.is_empty() {
         warn!("the following dependencies are missing:");
         for d in missing_deps {
@@ -130,23 +142,37 @@ pub async fn resolve_unordered_and_integrate<P: AsRef<Path>>(
         }
     }
 
-    let to_integrate = mod_specs
-        .iter()
-        .map(|u| mods[u].clone())
-        .collect::<Vec<_>>();
     let urls = to_integrate
         .iter()
         .map(|m| &m.resolution)
         .collect::<Vec<_>>();
 
     info!("fetching mods...");
-    let paths = state.store.fetch_mods(&urls, update, None).await?;
+    let paths = state.store.fetch_mods_ordered(&urls, update, None).await?;
 
-    integrate::integrate(
+    use state::installation_state::{Fingerprint, Record, persist};
+    let config = state.config.deref().into();
+    let fingerprint = Fingerprint::capture(game_path.as_ref(), &config, &entries, |spec| {
+        mods.get(spec).map(|info| info.resolution.url.0.clone())
+    });
+    persist(state, &None);
+    let report = integrate::integrate_with_report(
         game_path,
-        state.config.deref().into(),
+        config,
         to_integrate.into_iter().zip(paths).collect(),
-    )
+        selection.locations,
+        selection.skipped,
+    )?;
+    let record = if report.diagnostics_errors.is_empty() {
+        fingerprint.and_then(Record::capture)
+    } else {
+        None
+    };
+    if record.is_none() {
+        warn!("Installation verification incomplete: {}", report.details());
+    }
+    persist(state, &record);
+    Ok(())
 }
 
 async fn resolve_into_urls(
@@ -155,21 +181,8 @@ async fn resolve_into_urls(
 ) -> Result<Vec<ModResolution>, MintError> {
     let mods = state.store.resolve_mods(mod_specs, false).await?;
 
-    let mods_set = mod_specs
-        .iter()
-        .flat_map(|m| [&mods[m].spec.url, &mods[m].resolution.url.0])
-        .collect::<HashSet<_>>();
-
-    // TODO need more rebust way of detecting whether dependencies are missing
-    let missing_deps = mod_specs
-        .iter()
-        .flat_map(|m| {
-            mods[m]
-                .suggested_dependencies
-                .iter()
-                .filter_map(|m| (!mods_set.contains(&m.url)).then_some(&m.url))
-        })
-        .collect::<HashSet<_>>();
+    let missing_deps =
+        installation::validation::missing_dependencies(mod_specs.iter().map(|spec| &mods[spec]));
     if !missing_deps.is_empty() {
         warn!("the following dependencies are missing:");
         for d in missing_deps {
@@ -208,8 +221,25 @@ where
     P: AsRef<Path>,
     F: Fn(&mut State, String, &ProviderFactory) -> Result<(), MintError>,
 {
+    let entries = state::InstallEntry::requested(mod_specs);
+    resolve_selection_and_integrate_with_provider_init(game_path, state, &entries, update, init)
+        .await
+}
+
+/// Keep captured profile locations through provider setup and retry.
+pub async fn resolve_selection_and_integrate_with_provider_init<P, F>(
+    game_path: P,
+    state: &mut State,
+    entries: &[state::InstallEntry],
+    update: bool,
+    init: F,
+) -> Result<(), MintError>
+where
+    P: AsRef<Path>,
+    F: Fn(&mut State, String, &ProviderFactory) -> Result<(), MintError>,
+{
     loop {
-        match resolve_unordered_and_integrate(&game_path, state, mod_specs, update).await {
+        match resolve_selection_and_integrate(&game_path, state, entries, update).await {
             Ok(()) => return Ok(()),
             Err(ref e)
                 if let IntegrationError::ProviderError { source } = e

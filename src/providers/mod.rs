@@ -3,6 +3,7 @@ pub mod http;
 pub mod modio;
 #[macro_use]
 pub mod cache;
+mod dependencies;
 pub mod mod_store;
 
 use snafu::prelude::*;
@@ -61,7 +62,12 @@ pub trait ModProvider: Send + Sync {
         blob_cache: &BlobCache,
         tx: Option<Sender<FetchProgress>>,
     ) -> Result<PathBuf, ProviderError>;
-    async fn update_cache(&self, cache: ProviderCache) -> Result<(), ProviderError>;
+    /// Refresh cached metadata, as `update` says.
+    async fn update_cache(
+        &self,
+        cache: ProviderCache,
+        update: &CacheUpdate,
+    ) -> Result<(), ProviderError>;
     /// Check if provider is configured correctly
     async fn check(&self) -> Result<(), ProviderError>;
     fn get_mod_info(&self, spec: &ModSpecification, cache: ProviderCache) -> Option<ModInfo>;
@@ -78,6 +84,8 @@ pub enum ProviderError {
     },
     #[snafu(transparent)]
     CacheError { source: CacheError },
+    #[snafu(display("cache cleanup failed: {reason}"))]
+    CacheCleanupFailed { reason: String },
     #[snafu(transparent)]
     DrgModioError { source: DrgModioError },
     #[snafu(display("mod.io-related error encountered while working on mod {mod_id}: {source}"))]
@@ -86,7 +94,7 @@ pub enum ProviderError {
     ModCtxtIoError { source: std::io::Error, mod_id: u32 },
     #[snafu(transparent)]
     BlobCacheError { source: BlobCacheError },
-    #[snafu(display("could not find mod provider for {url}"))]
+    #[snafu(display("{}", provider_not_found_message(url)))]
     ProviderNotFound { url: String },
     NoProvider {
         url: String,
@@ -124,7 +132,32 @@ pub enum ProviderError {
     NoModsForNameId { name_id: String },
 }
 
+// Bitfix uses the same provider registry as ordinary mods, but its errors
+// must identify the script and explain how to recover a missing local source.
+fn provider_not_found_message(url: &str) -> String {
+    let spec = ModSpecification::new(url.to_owned());
+    if crate::bitfix::is_patch_spec(&spec) {
+        if !url.contains("://") {
+            return format!(
+                "Bitfix Lua script is missing or inaccessible: {url}. Re-import the script through the Bitfix menu."
+            );
+        }
+        return format!("Could not find a provider for Bitfix Lua script URL: {url}");
+    }
+    format!("could not find mod provider for {url}")
+}
+
 impl ProviderError {
+    /// mod.io error reference 11005 means an expired or revoked access token.
+    /// Do not confuse other authentication or permission errors with expiry.
+    pub(crate) fn is_expired_modio_token(&self) -> bool {
+        match self {
+            Self::DrgModioError { source } => source.is_expired_token(),
+            Self::ModCtxtModioError { source, .. } => source.error_ref() == Some(11005),
+            _ => false,
+        }
+    }
+
     pub fn opt_mod_id(&self) -> Option<u32> {
         match self {
             ProviderError::DrgModioError { source } => source.opt_mod_id(),
@@ -133,6 +166,18 @@ impl ProviderError {
             _ => None,
         }
     }
+}
+
+/// How an `update_cache` call treats failures and unavailable mods.
+#[derive(Debug, Default, Clone)]
+pub struct CacheUpdate {
+    /// A mod that fails to refresh for a reason that may pass fails the whole
+    /// update; otherwise it is logged and its cached version kept.
+    pub strict: bool,
+    /// The mods the active profile lists, enabled or not. A mod.io mod
+    /// flagged unavailable is asked about again only when it is one of these
+    /// and its retry interval has passed (or mod.io reports a change to it).
+    pub referenced: Vec<ModSpecification>,
 }
 
 #[derive(Clone)]
@@ -162,3 +207,55 @@ pub struct ProviderParameter<'a> {
 }
 
 inventory::collect!(ProviderFactory);
+
+#[cfg(test)]
+mod bitfix_provider_error_tests {
+    use super::*;
+
+    #[test]
+    fn bitfix_missing_local_script_has_actionable_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = ModStore::new(tmp.path(), &HashMap::new()).unwrap();
+        let path = tmp.path().join("aggro_cap.LUA");
+        let url = path.to_string_lossy().into_owned();
+        let error = store
+            .get_provider(&url)
+            .err()
+            .expect("missing local script");
+        assert!(matches!(&error, ProviderError::ProviderNotFound { .. }));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Bitfix Lua script is missing or inaccessible: {url}. Re-import the script through the Bitfix menu."
+            )
+        );
+        std::fs::write(&path, "return {}").unwrap();
+        assert!(store.get_provider(&url).is_ok());
+    }
+
+    #[test]
+    fn bitfix_unsupported_remote_url_is_not_reported_as_missing_local_file() {
+        let url = "ftp://example.com/fix.lua?download=1#fragment";
+        let error = ProviderError::ProviderNotFound { url: url.into() };
+        assert_eq!(
+            error.to_string(),
+            format!("Could not find a provider for Bitfix Lua script URL: {url}")
+        );
+    }
+
+    #[test]
+    fn bitfix_error_wording_does_not_change_ordinary_mod_errors() {
+        for url in [
+            "missing.pak",
+            "missing.zip",
+            "invalid-mod-url",
+            "https://example.com/fix.lua.zip",
+        ] {
+            let error = ProviderError::ProviderNotFound { url: url.into() };
+            assert_eq!(
+                error.to_string(),
+                format!("could not find mod provider for {url}")
+            );
+        }
+    }
+}

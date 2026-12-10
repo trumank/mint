@@ -2,3 +2,5 @@
 /hook/target
 /.idea
 /result
+/.vs/
+/.vscode/
