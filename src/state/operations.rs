@@ -372,9 +372,5 @@ impl ModData_v0_1_0 {
 
 /// Recognize `.lua` script paths and URLs without mistaking `.lua.zip` for a patch.
 fn is_bitfix_url(url: &str) -> bool {
-    url.split(['?', '#'])
-        .next()
-        .unwrap_or(url)
-        .to_ascii_lowercase()
-        .ends_with(".lua")
+    crate::bitfix::is_patch_url(url)
 }

@@ -237,8 +237,11 @@ impl App {
         let mut removed_scripts = Vec::new();
         let before = self.state.mod_data.deref().deref().clone();
         let window_response = egui::Window::new("Manage Bitfix scripts")
+            // Use a new ID so the old, oversized persisted geometry is not reused.
+            .id(egui::Id::new("mintfixed_bitfix_scripts_compact"))
             .open(&mut open)
-            .default_width(560.0)
+            .default_width(380.0)
+            .min_width(340.0)
             .resizable(true)
             .show(ctx, |ui| {
                 if self.install_state.integrate_rid.is_some() || self.install_state.update_rid.is_some()
@@ -253,8 +256,10 @@ impl App {
                 } else {
                     ui.small("You can also drag and drop .lua files anywhere in this window.");
                 }
-                ui.add(egui::TextEdit::multiline(&mut self.bitfix_menu.input).desired_rows(1));
-                ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::multiline(&mut self.bitfix_menu.input)
+                    .desired_rows(1)
+                    .desired_width(f32::INFINITY));
+                ui.horizontal_wrapped(|ui| {
                     if ui.add_enabled(
                         self.resolve_state.resolve_mod_rid.is_none() && !self.bitfix_menu.input.trim().is_empty(),
                         Button::new("Add scripts")
@@ -304,7 +309,9 @@ impl App {
                     ui.label("No Bitfix scripts added yet.");
                 }
                 ui.separator();
-                ui.small("Changes apply to every profile. Click Install mods and Bitfix to update DRG. Close DRG first.");
+                ui.add(egui::Label::new(RichText::new(
+                    "Changes apply to every profile. Click Install mods and Bitfix to update DRG. Close DRG first."
+                ).small()).wrap());
             });
         self.bitfix_menu.open = open;
         if !open {

@@ -69,8 +69,8 @@ impl App {
                 }
                 Some(true) => {
                     pending.specs.retain(|spec| {
-                        !mod_replacements::removal_for(spec)
-                            .is_some_and(|other| other.original == rule.original)
+                        mod_replacements::removal_for(spec)
+                            .is_none_or(|other| other.original != rule.original)
                     });
                     // Remove only the skipped mod's URLs from the add-mod field.
                     let input = &mut self.resolve_state.resolve_mod;
@@ -78,8 +78,8 @@ impl App {
                         .split_inclusive('\n')
                         .filter(|line| {
                             let spec = ModSpecification::new(line.trim().to_owned());
-                            !mod_replacements::removal_for(&spec)
-                                .is_some_and(|other| other.original == rule.original)
+                            mod_replacements::removal_for(&spec)
+                                .is_none_or(|other| other.original != rule.original)
                         })
                         .collect();
                     if input.trim().is_empty() {

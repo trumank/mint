@@ -34,18 +34,44 @@ pub fn is_patch(info: &ModInfo) -> bool {
 }
 
 pub(crate) fn is_patch_spec(spec: &ModSpecification) -> bool {
-    spec.url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(&spec.url)
-        .to_ascii_lowercase()
-        .ends_with(".lua")
+    is_patch_url(&spec.url)
+}
+
+pub(crate) fn is_patch_url(url: &str) -> bool {
+    // Query strings and fragments apply only to URLs, not local paths.
+    // In particular, Windows verbatim paths start with a literal question mark.
+    let path = if url.contains("://") {
+        url.split(['?', '#']).next().unwrap_or(url)
+    } else {
+        url
+    };
+    path.to_ascii_lowercase().ends_with(".lua")
 }
 
 #[cfg(test)]
 mod tests {
     use fs_err as fs;
     use mint_lib::{DRGInstallation, DRGInstallationType};
+
+    #[test]
+    fn bitfix_patch_spec_recognizes_verbatim_windows_paths() {
+        for path in [
+            r"\\?\C:\mods\fix.lua",
+            r"\\?\UNC\server\share\fix.LUA",
+            r"C:\mods\fix.lua",
+            "/tmp/fix#2.lua",
+            "https://example.test/fix.LUA?download=1#fragment",
+        ] {
+            assert!(super::is_patch_url(path), "{path}");
+        }
+        for path in [
+            r"\\?\C:\mods\fix.lua.pak",
+            "/tmp/fix.lua.zip",
+            "https://example.test/fix.pak?name=fix.lua",
+        ] {
+            assert!(!super::is_patch_url(path), "{path}");
+        }
+    }
 
     #[test]
     fn missing_source_and_duplicate_name_leave_previous_patches_intact() {

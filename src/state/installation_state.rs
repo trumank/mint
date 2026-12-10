@@ -696,7 +696,10 @@ mod tests {
     fn installation_state_bitfix_changes_are_reported_separately() {
         let mut before = fixture();
         before.bitfix_enabled = true;
-        for name in ["first.lua", "https://example.test/second.LUA?download=1"] {
+        for name in [
+            r"\\?\C:\mods\first.lua",
+            "https://example.test/second.LUA?download=1",
+        ] {
             before.entries.push(Entry {
                 specification: name.into(),
                 resolved: None,
@@ -712,6 +715,10 @@ mod tests {
 
         let mut after = before.clone();
         after.entries.pop();
+        assert_eq!(changes(&after), ["Bitfix changed"]);
+
+        let mut after = before.clone();
+        after.entries.remove(2);
         assert_eq!(changes(&after), ["Bitfix changed"]);
 
         let mut after = before.clone();
