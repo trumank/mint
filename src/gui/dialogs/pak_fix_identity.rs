@@ -112,7 +112,21 @@ pub(super) fn version(
         }
         // Recognize the previous shipped snapshot, including the three PAKs
         // that moved out of experimental/ without changing their bytes.
-        if commit == "1f6c60af107a2c799fbeb195033d8b92744c7a31" {
+        const SEASON_SEVEN: &str = "1f6c60af107a2c799fbeb195033d8b92744c7a31";
+        const FAST_JSON: &str = "e60f02563d798aa9ec511dbf4242b9a527833b9f";
+        // The Fast JSON snapshot retained every previously shipped blob.
+        // Its two new files did not belong to the older catalog.
+        if commit == FAST_JSON
+            && !matches!(path, "CD2FastJson_P.pak" | "DRGLibFastJson_P.pak")
+            && (url == format!("{ROOT}{SEASON_SEVEN}/{path}")
+                || url == format!("{RAW}{SEASON_SEVEN}/{path}"))
+        {
+            return Some(FixVersion::Current);
+        }
+        if commit == SEASON_SEVEN
+            || (commit == FAST_JSON
+                && !matches!(path, "CD2FastJson_P.pak" | "DRGLibFastJson_P.pak"))
+        {
             const PREVIOUS: &str = "2f85916a331dbd5bfcdb4c63bbd1995b1cb7af35";
             let old_path = match path {
                 "SeasonChallengesFix_P.pak"
@@ -254,6 +268,26 @@ mod tests {
             ] {
                 let spec = ModSpecification::new(format!("{root}{old}/{path}"));
                 assert_eq!(version(rule, &spec, &HashMap::new()), Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn fast_json_snapshot_preserves_only_known_older_urls() {
+        let old = "1f6c60af107a2c799fbeb195033d8b92744c7a31";
+        for rule in pak_fix_rules() {
+            let path = rule.replacement.rsplit('/').next().unwrap();
+            let expected = if matches!(path, "CD2FastJson_P.pak" | "DRGLibFastJson_P.pak") {
+                None
+            } else {
+                Some(FixVersion::Current)
+            };
+            for root in [
+                "https://github.com/Elytras/drg-pakfixes/raw/",
+                "https://raw.githubusercontent.com/Elytras/drg-pakfixes/",
+            ] {
+                let spec = ModSpecification::new(format!("{root}{old}/{path}"));
+                assert_eq!(version(rule, &spec, &HashMap::new()), expected);
             }
         }
     }

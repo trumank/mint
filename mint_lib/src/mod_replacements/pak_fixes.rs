@@ -351,6 +351,27 @@ mod tests {
     }
 
     #[test]
+    fn fast_json_fixes_require_the_documented_original_versions() {
+        let cd2 = rule("CD2 Fast JSON");
+        assert_eq!(cd2.action, PakFixAction::PatchAbove);
+        assert_eq!(cd2.branch, GameBranch::Release);
+        assert!(cd2.matches(&spec("/mods/CD2 Update 18f1_P.pak"), None, None, None));
+        assert!(!cd2.matches(&spec("/mods/CD2 Update 18_P.pak"), None, None, None));
+        assert!(!cd2.matches(&spec("/mods/CD2_P.pak"), None, None, None));
+
+        let lib = rule("DRGLib Fast JSON");
+        assert_eq!(lib.action, PakFixAction::PatchAbove);
+        assert_eq!(lib.branch, GameBranch::Release);
+        let original = spec(lib.original.as_deref().unwrap());
+        let pinned = spec(&format!("{}#12/34", original.url));
+        assert!(lib.matches(&original, None, Some(&pinned), Some("34 - 4.8.1")));
+        assert!(!lib.matches(&original, None, Some(&pinned), Some("34 - 4.8.2")));
+        assert!(!lib.matches(&original, None, None, None));
+        assert!(lib.matches(&spec("/mods/DRGLib_v4.8.1_P.pak"), None, None, None));
+        assert!(!lib.matches(&spec("/mods/DRGLib_v4.8.2_P.pak"), None, None, None));
+    }
+
+    #[test]
     fn season_seven_rules_are_release_and_never_dependency_alternatives() {
         for name in [
             "Season Challenges Fix",

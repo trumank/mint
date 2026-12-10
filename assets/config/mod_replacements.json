@@ -21,7 +21,7 @@
       "modfiles": [
         2845447
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/AdvancedDarknessFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/AdvancedDarknessFix_P.pak",
       "blob": { "oid": "3dc19cf7a283b9942436f8f70dce22ab39d8fffc", "size": 17081 },
       "replacement_name": "Advanced Darkness Fix",
       "action": "patch_above",
@@ -39,7 +39,7 @@
         "Customizable Ally Outlines v1.7",
         "customizable-ally-outlines 1.7"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/AllyOutlinesFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/AllyOutlinesFix_P.pak",
       "blob": { "oid": "d2abd9e394d45b5a3b15e4d2b691a23edeabaa96", "size": 7855 },
       "replacement_name": "Ally Outlines Fix",
       "action": "patch_anywhere",
@@ -52,7 +52,7 @@
       "modfiles": [
         4191394
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/BuildInspectorFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/BuildInspectorFix_P.pak",
       "blob": { "oid": "10bbdf99c2e40e62aeab77c2c895619106340e68", "size": 17058 },
       "replacement_name": "Build Inspector Fix",
       "action": "patch_above",
@@ -83,7 +83,7 @@
         "Custom Difficulty 2 Update 18",
         "Custom Difficulty 2 Update 18f1"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/CD2FrozenFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/CD2FrozenFix_P.pak",
       "blob": { "oid": "ec1c8ec1958801af2dcafc4c4e353719a64a8f14", "size": 13634 },
       "replacement_name": "CD2 Frozen Fix",
       "action": "patch_above",
@@ -102,12 +102,31 @@
         "CD2 Update 18f1",
         "Custom Difficulty 2 Update 18f1"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/CD2VeteranFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/CD2VeteranFix_P.pak",
       "blob": { "oid": "0b37a8127361d8106fbbeb352f2e89aa7c7aade5", "size": 9079 },
       "replacement_name": "CD2 Veteran Fix",
       "action": "patch_above",
       "branch": "release",
       "description": "Announces replacement enemies as spawned. Keep the original mod."
+    },
+    {
+      "original_name": "Custom Difficulty 2",
+      "versions": [
+        "18f1"
+      ],
+      "aliases": [
+        "Custom Difficulty 2 18f1",
+        "Custom Difficulty 2 v18f1",
+        "CD2 18f1",
+        "CD2 Update 18f1",
+        "Custom Difficulty 2 Update 18f1"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/CD2FastJson_P.pak",
+      "blob": { "oid": "437e45a47642bd1af28d53ba40ffa166eca37a25", "size": 8301 },
+      "replacement_name": "CD2 Fast JSON",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Speeds up CD2 18f1 JSON parsing by 4 to 8 times on large files while preserving parser behavior. Keep the original mod."
     },
     {
       "original_name": "Colorful Sugar",
@@ -120,7 +139,7 @@
         "Colorful Sugar v1.0.2",
         "colorful-sugar 1.0.2"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/ColorfulSugarFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/ColorfulSugarFix_P.pak",
       "blob": { "oid": "af2be387554bd2a192d12485a6fcaa3ce3fbee8f", "size": 12885 },
       "replacement_name": "Colorful Sugar Fix",
       "action": "patch_above",
@@ -138,7 +157,7 @@
         "Combined Presets v4.14",
         "combined-presets 4.14"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/CombinedPresetsFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/CombinedPresetsFix_P.pak",
       "blob": { "oid": "5080b54c6229eb1597e6f424877d15ca243d89b9", "size": 26713 },
       "previous_blobs": [
         { "oid": "5a0630b7e1aba13a947be64cd66faae2fc032a1d", "size": 11454 }
@@ -159,7 +178,7 @@
         "Custom Vanity Framework v1.1.2",
         "custom-vanity-framework 1.1.2"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/CustomVanityFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/CustomVanityFix_P.pak",
       "blob": { "oid": "f26e10a25225e19d66300297f3285c183c48c75a", "size": 13875 },
       "replacement_name": "Custom Vanity Fix",
       "action": "patch_above",
@@ -179,12 +198,29 @@
         "Downed Stats 1.4.0",
         "Downed Record 1.4.0"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/DownStatFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/DownStatFix_P.pak",
       "blob": { "oid": "8f6aeb2f1a8179bc82d249d4571582b5a2eecf87", "size": 49923 },
       "replacement_name": "Downed Stats Fix",
       "action": "patch_above",
       "branch": "release",
       "description": "Builds pages only when shown. Keep the original mod."
+    },
+    {
+      "original_name": "DRGLib",
+      "original": "https://mod.io/g/drg/m/drglib",
+      "versions": [
+        "4.8.1"
+      ],
+      "aliases": [
+        "DRGLib 4.8.1",
+        "DRGLib v4.8.1"
+      ],
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/DRGLibFastJson_P.pak",
+      "blob": { "oid": "a1aa7e510cb2c0e5d0ca554416d7b5ac7f1f609d", "size": 10257 },
+      "replacement_name": "DRGLib Fast JSON",
+      "action": "patch_above",
+      "branch": "release",
+      "description": "Speeds up DRGLib 4.8.1 JSON parsing by 4 to 10 times on large files; compatible with other DRGLib patches. Keep the original mod."
     },
     {
       "original_name": "Enemy Radar",
@@ -197,7 +233,7 @@
         "Enemy Radar v2.2.1",
         "enemy-radar 2.2.1"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/EnemyRadarFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/EnemyRadarFix_P.pak",
       "blob": { "oid": "4ed404866d817fcbd6a53215268179ed7bee2a02", "size": 16496 },
       "replacement_name": "Enemy Radar Fix",
       "action": "patch_above",
@@ -215,7 +251,7 @@
         "Health Number v1.6",
         "health-number 1.6"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/HealthNumberFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/HealthNumberFix_P.pak",
       "blob": { "oid": "947c6d5834ce82e6c348695437ddd2746ff87e4f", "size": 16850 },
       "replacement_name": "Health Number Fix",
       "action": "patch_above",
@@ -237,7 +273,7 @@
         "MoreEnemyVariants5.4",
         "MoreEnemyVariants 5.4"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/MEVFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/MEVFix_P.pak",
       "blob": { "oid": "20088f9e70d5fccb5b7c0a8290a2b0710df332d2", "size": 16978104 },
       "replacement_name": "MEV Fix",
       "action": "replace",
@@ -256,7 +292,7 @@
         "simplemissiontimer 0.4.3",
         "Simple Mission Timer 0.4.3"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/MissionTimerFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/MissionTimerFix_P.pak",
       "blob": { "oid": "18419ebbc29c71f77b506b1765baf1cefa98cac5", "size": 7636 },
       "replacement_name": "Mission Timer Fix",
       "action": "patch_above",
@@ -274,7 +310,7 @@
         "MOTD + Stat Track v2.4.0",
         "motd-stattrack 2.4.0"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/MOTDFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/MOTDFix_P.pak",
       "blob": { "oid": "a933a3a846ef69dbc23a4fe63b2538b714b416cf", "size": 51123 },
       "replacement_name": "MOTD Fix",
       "action": "patch_above",
@@ -292,7 +328,7 @@
         "More Players Balanced v4.1.2",
         "more-players-balanced 4.1.2"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/MPBLevelCapFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/MPBLevelCapFix_P.pak",
       "blob": { "oid": "18aa3a69574a0ce7e18390528821823c92b0c842", "size": 18727 },
       "replacement_name": "MPB Level Cap Fix",
       "action": "patch_above",
@@ -310,7 +346,7 @@
         "Custom Player Title v1.0",
         "custom-player-title 1.0"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/PlayerTitleFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/PlayerTitleFix_P.pak",
       "blob": { "oid": "115c41a8771fd4070972491a9937cb5fda16a7bf", "size": 7178 },
       "replacement_name": "Player Title Fix",
       "action": "patch_above",
@@ -323,7 +359,7 @@
       "modfiles": [
         2845449
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/SpectatorCamFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/SpectatorCamFix_P.pak",
       "blob": { "oid": "a87bb77b8399f82e26bbc358992f4872b1b45eda", "size": 5079 },
       "replacement_name": "Spectator Camera Fix",
       "action": "patch_above",
@@ -341,7 +377,7 @@
         "Live Mission Stat Tracker + v1.7.0",
         "live-mission-stat-tracker-plus 1.7.0"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/StatTrackerFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/StatTrackerFix_P.pak",
       "blob": { "oid": "0e76a49f3f9c043307d7b92451cd930157f70194", "size": 7513 },
       "replacement_name": "Stat Tracker Fix",
       "action": "patch_above",
@@ -359,7 +395,7 @@
         "Temperature Number v1.1.6",
         "temperature-number 1.1.6"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/TemperatureNumberFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/TemperatureNumberFix_P.pak",
       "blob": { "oid": "13a8ce2662f7ccb8672f90a9818aaab19a6ec978", "size": 12058 },
       "replacement_name": "Temperature Number Fix",
       "action": "patch_above",
@@ -377,7 +413,7 @@
         "Visible Weapon Ranges v2.0.1",
         "visible-weapon-ranges 2.0.1"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/WeaponRangesFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/WeaponRangesFix_P.pak",
       "blob": { "oid": "15be4931c75973ad55c907f70a1d2bb3a77a585b", "size": 27939 },
       "replacement_name": "Weapon Ranges Fix",
       "action": "patch_above",
@@ -395,7 +431,7 @@
         "Season Challenges Expanded v1.2",
         "season-challenges-expanded 1.2"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/SeasonChallengesFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/SeasonChallengesFix_P.pak",
       "blob": { "oid": "930bf02010c9e8fbb616d0ade73323beb4716529", "size": 2059 },
       "replacement_name": "Season Challenges Fix",
       "action": "replace",
@@ -417,7 +453,7 @@
         "Vanity Restriction Eraser v5.0",
         "vanity-restriction-eraser 5.0"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/VanityEraserFix_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/VanityEraserFix_P.pak",
       "blob": { "oid": "64d3cdad1bff1f8c6cf837c4641c51aed67d2ffe", "size": 4123 },
       "replacement_name": "Vanity Eraser Fix",
       "action": "patch_above",
@@ -435,7 +471,7 @@
         "All Previous Campaigns Available v1.8.0",
         "all-previous-campaigns-available 1.8.0"
       ],
-      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/1f6c60af107a2c799fbeb195033d8b92744c7a31/AllCampaignsList_P.pak",
+      "replacement": "https://github.com/Elytras/drg-pakfixes/raw/e60f02563d798aa9ec511dbf4242b9a527833b9f/AllCampaignsList_P.pak",
       "blob": { "oid": "0d3c4672f7467b42a560736723e403515636546b", "size": 213109 },
       "replacement_name": "All Campaigns List",
       "action": "replace",
