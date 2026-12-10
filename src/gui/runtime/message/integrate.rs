@@ -230,7 +230,11 @@ async fn prepare_installation(
     IntegrationError,
 > {
     let update = false;
-    let mod_specs: Vec<_> = entries.iter().map(|entry| entry.spec.clone()).collect();
+    let mod_specs: Vec<_> = entries
+        .iter()
+        .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
+        .map(|entry| entry.spec.clone())
+        .collect();
 
     let mods = store.resolve_mods(&mod_specs, update).await?;
 

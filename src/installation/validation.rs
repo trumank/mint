@@ -111,20 +111,35 @@ pub(crate) fn select_installation_inputs(
     entries: &[InstallEntry],
     resolved: &HashMap<ModSpecification, ModInfo>,
 ) -> Result<InstallSelection, IntegrationError> {
-    let resolved_entries = entries
-        .iter()
-        .map(|entry| {
-            resolved
-                .get(&entry.spec)
-                .map(|info| (info, entry.location.clone()))
-                .ok_or_else(|| IntegrationError::GenericError {
-                    msg: format!(
-                        "Missing resolved metadata for {} at {}",
-                        entry.spec.url, entry.location
-                    ),
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut skipped = Vec::new();
+    let mut resolved_entries = Vec::new();
+    for entry in entries {
+        if let Some(rule) = mint_lib::mod_replacements::removal_for(&entry.spec) {
+            skipped.push(SkippedMod {
+                name: rule.original_name.clone(),
+                location: entry.location.clone(),
+                reason: super::report::REMOVAL_REASON,
+            });
+            continue;
+        }
+        let info = resolved
+            .get(&entry.spec)
+            .ok_or_else(|| IntegrationError::GenericError {
+                msg: format!(
+                    "Missing resolved metadata for {} at {}",
+                    entry.spec.url, entry.location
+                ),
+            })?;
+        if let Some(rule) = mint_lib::mod_replacements::removal_for(&info.spec) {
+            skipped.push(SkippedMod {
+                name: rule.original_name.clone(),
+                location: entry.location.clone(),
+                reason: super::report::REMOVAL_REASON,
+            });
+            continue;
+        }
+        resolved_entries.push((info, entry.location.clone()));
+    }
     validate_versions(
         resolved_entries
             .iter()
@@ -135,7 +150,7 @@ pub(crate) fn select_installation_inputs(
     let mut result = InstallSelection {
         mods: Vec::new(),
         locations: Vec::new(),
-        skipped: Vec::new(),
+        skipped,
     };
     for (info, location) in resolved_entries {
         let duplicate = if let Some(identity) = resolved_modio_file(info)? {
@@ -157,6 +172,22 @@ pub(crate) fn select_installation_inputs(
     Ok(result)
 }
 
+#[cfg(test)]
+#[test]
+fn known_broken_mod_is_skipped_before_metadata_lookup() {
+    let entries = [InstallEntry {
+        spec: ModSpecification::new(
+            "https://mod.io/g/drg/m/ammo-percentage-indicator-e#123/456".into(),
+        ),
+        location: "test profile".into(),
+    }];
+    let selection = select_installation_inputs(&entries, &HashMap::new()).unwrap();
+    assert!(selection.mods.is_empty());
+    assert!(selection.locations.is_empty());
+    assert_eq!(selection.skipped.len(), 1);
+    assert_eq!(selection.skipped[0].name, "Ammo Percentage Indicator E");
+}
+
 /// Defensive packer boundary, before opening the output or processing assets.
 /// Check every version first, even when a preceding local input is unreadable.
 #[cfg(test)]
@@ -171,12 +202,17 @@ pub(crate) fn prepare_packer_inputs_with_report(
     locations: &[String],
     skipped: &mut Vec<SkippedMod>,
 ) -> Result<Vec<(ModInfo, PathBuf)>, IntegrationError> {
-    validate_versions(mods.iter().enumerate().map(|(index, (info, path))| {
-        (
-            info,
-            format!("install input #{} ({})", index + 1, path.display()),
-        )
-    }))?;
+    validate_versions(
+        mods.iter()
+            .enumerate()
+            .filter(|(_, (info, _))| mint_lib::mod_replacements::removal_for(&info.spec).is_none())
+            .map(|(index, (info, path))| {
+                (
+                    info,
+                    format!("install input #{} ({})", index + 1, path.display()),
+                )
+            }),
+    )?;
     // Identical bytes have identical lengths, so only a local/HTTP file that shares its length with another can be
     // a duplicate; the rest are not read here. A file whose length cannot be read is hashed, which reports why.
     let local_len = |info: &ModInfo, path: &PathBuf| {
@@ -198,6 +234,14 @@ pub(crate) fn prepare_packer_inputs_with_report(
             .get(index)
             .cloned()
             .unwrap_or_else(|| format!("install input #{} ({})", index + 1, path.display()));
+        if let Some(rule) = mint_lib::mod_replacements::removal_for(&info.spec) {
+            skipped.push(SkippedMod {
+                name: rule.original_name.clone(),
+                location,
+                reason: super::report::REMOVAL_REASON,
+            });
+            continue;
+        }
         if let Some(identity) = resolved_modio_file(&info)? {
             if !modio_files.insert(identity) {
                 skipped.push(SkippedMod {

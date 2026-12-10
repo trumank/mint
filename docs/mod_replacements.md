@@ -10,6 +10,26 @@ The **configuration** is embedded in the executable at build time. It does not
 bundle mod files, download mods on startup, or silently change mods already in
 a user's profiles.
 
+## Removal-only rules
+
+The `removals` array in `assets/config/mod_replacements.json` identifies known
+broken mod.io mods that have no recommended substitute. A rule contains
+`original`, `original_name`, optional `description`, and optional `enabled`
+(default `true`). The top-level `enabled` switch also applies.
+
+Adding a matching URL opens a blocking warning before resolution. **Skip mod**
+excludes every requested version of that mod and continues any unrelated additions;
+**Cancel** cancels the entire pending addition. There is no keep-original option.
+Latest and pinned URLs match the same identity. Automatic dependency expansion
+will not add it. Existing and imported profile entries are left intact and
+marked with a red warning; installation excludes them before downloading and
+lists them as skipped in the installation report. Cached files and local PAKs
+are not deleted or matched by filename. The CLI integration path also skips
+matching entries. Removal rules are validated separately from replacement and
+PAK-fix rules. Rebuild after changing the catalog.
+
+Ammo Percentage Indicator E is currently listed as broken, with no substitute.
+
 ## Configure replacements
 
 1. Edit `assets/config/mod_replacements.json` **before building**. The shipped
@@ -210,7 +230,7 @@ pinned Git blob and parse as a PAK. The Git object ID is a content identity,
 not a substitute for a separate cryptographic signature. Existing local PAKs
 are not automatically replaced.
 
-The two rule categories are deserialized and validated independently. A malformed
+The rule categories are deserialized and validated independently. A malformed
 PAK category cannot disable mod.io replacements, and vice versa. Invalid JSON
 syntax or invalid top-level configuration still fails closed for both.
 

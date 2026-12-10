@@ -37,7 +37,10 @@ impl ModStore {
             );
             // Do not silently install a configured legacy source mod. The GUI
             // offers its configured replacement when the dependency is missing.
-            to_resolve.retain(|spec| spec.replacement_rule().is_none());
+            to_resolve.retain(|spec| {
+                spec.replacement_rule().is_none()
+                    && mint_lib::mod_replacements::removal_for(spec).is_none()
+            });
         }
         Ok(mods_map)
     }

@@ -8,6 +8,8 @@ pub(crate) struct InstallReport {
     pub asset_conflicts: Option<usize>,
 }
 
+pub(crate) const REMOVAL_REASON: &str = "known broken mod (removal rule)";
+
 #[derive(Debug)]
 pub(crate) struct SkippedMod {
     pub name: String,
@@ -18,16 +20,25 @@ pub(crate) struct SkippedMod {
 impl InstallReport {
     pub fn summary(&self) -> String {
         let mods = if self.installed == 1 { "mod" } else { "mods" };
-        let duplicates = if self.skipped.len() == 1 {
+        let removed = self
+            .skipped
+            .iter()
+            .filter(|entry| entry.reason == REMOVAL_REASON)
+            .count();
+        let duplicate_count = self.skipped.len() - removed;
+        let duplicates = if duplicate_count == 1 {
             "duplicate"
         } else {
             "duplicates"
         };
         let mut summary = format!(
-            "Installed {} {mods}. Skipped {} {duplicates}.",
+            "Installed {} {mods}. Skipped {duplicate_count} {duplicates}.",
             self.installed,
-            self.skipped.len()
         );
+        if removed > 0 {
+            let label = if removed == 1 { "mod" } else { "mods" };
+            summary.push_str(&format!(" Skipped {removed} known broken {label}."));
+        }
         match self.asset_conflicts {
             Some(0) => {}
             Some(1) => summary.push_str(" 1 asset conflict resolved."),

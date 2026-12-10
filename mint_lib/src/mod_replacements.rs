@@ -25,6 +25,18 @@ pub struct ReplacementRule {
     #[serde(default)]
     pub dependency_warning: String,
 }
+/// A known broken mod with no recommended substitute.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemovalRule {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub original: String,
+    pub original_name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
@@ -32,6 +44,8 @@ struct Config {
     enabled: bool,
     #[serde(default = "empty_rules")]
     replacements: serde_json::Value,
+    #[serde(default = "empty_rules")]
+    removals: serde_json::Value,
     #[serde(default = "empty_rules")]
     pak_fixes: serde_json::Value,
 }
@@ -113,6 +127,46 @@ fn parse_json(raw: &str) -> Result<Vec<ReplacementRule>, String> {
     Ok(rules)
 }
 
+fn parse_removals(raw: &str) -> Result<Vec<RemovalRule>, String> {
+    let config: Config = serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    if !config.enabled {
+        return Ok(Vec::new());
+    }
+    let mut rules: Vec<RemovalRule> =
+        serde_json::from_value(config.removals).map_err(|error| error.to_string())?;
+    rules.retain(|rule| rule.enabled);
+    for (index, rule) in rules.iter().enumerate() {
+        if !valid_modio(&rule.original) || rule.original_name.trim().is_empty() {
+            return Err(format!("Invalid removal rule: {}", rule.original));
+        }
+        if rules[..index]
+            .iter()
+            .any(|other| same_mod(&rule.original, &other.original))
+        {
+            return Err(format!("Overlapping removal rules: {}", rule.original));
+        }
+    }
+    Ok(rules)
+}
+
+pub fn removal_rules() -> &'static [RemovalRule] {
+    static RULES: OnceLock<Vec<RemovalRule>> = OnceLock::new();
+    RULES
+        .get_or_init(|| {
+            parse_removals(EMBEDDED_RULES).unwrap_or_else(|error| {
+                tracing::error!("Invalid embedded removal rules: {error}");
+                Vec::new()
+            })
+        })
+        .as_slice()
+}
+
+pub fn removal_for(spec: &ModSpecification) -> Option<&'static RemovalRule> {
+    removal_rules()
+        .iter()
+        .find(|rule| same_mod(&spec.url, &rule.original))
+}
+
 fn parse_pak_json(raw: &str) -> Result<Vec<PakFixRule>, String> {
     let config: Config = serde_json::from_str(raw).map_err(|error| error.to_string())?;
     if !config.enabled {
@@ -187,6 +241,35 @@ mod tests {
     fn shipped_rules_are_valid() {
         parse_json(EMBEDDED_RULES).unwrap();
         parse_pak_json(EMBEDDED_RULES).unwrap();
+        parse_removals(EMBEDDED_RULES).unwrap();
+    }
+
+    #[test]
+    fn broken_ammo_indicator_matches_latest_and_pins_only() {
+        let base = "https://mod.io/g/drg/m/ammo-percentage-indicator-e";
+        for suffix in ["", "#discussion", "#123/456", "/"] {
+            let spec = ModSpecification::new(format!("{base}{suffix}"));
+            assert!(removal_for(&spec).is_some());
+            assert!(rule_for_original(&spec).is_none());
+        }
+        for url in [
+            "https://mod.io/g/drg/m/ammo-percentage-indicator",
+            "https://mod.io/g/drg/m/ammo-percentage-indicator-extra",
+            "AmmoPercentageIndicatorE.pak",
+        ] {
+            assert!(removal_for(&ModSpecification::new(url.into())).is_none());
+        }
+    }
+
+    #[test]
+    fn removal_rules_are_independent_and_can_be_disabled() {
+        let mut config: serde_json::Value = serde_json::from_str(EMBEDDED_RULES).unwrap();
+        config["removals"][0]["enabled"] = serde_json::json!(false);
+        assert!(parse_removals(&config.to_string()).unwrap().is_empty());
+        config["removals"] = serde_json::json!([{"unexpected": true}]);
+        assert!(parse_removals(&config.to_string()).is_err());
+        assert!(!parse_json(&config.to_string()).unwrap().is_empty());
+        assert!(!parse_pak_json(&config.to_string()).unwrap().is_empty());
     }
     #[test]
     fn configured_rules_are_forward_only_and_pins_match() {

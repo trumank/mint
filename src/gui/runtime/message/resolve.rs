@@ -32,7 +32,12 @@ impl ResolveMods {
             ));
             return;
         }
-        if !is_dependency && specs.iter().any(|spec| spec.replacement_rule().is_some()) {
+        let has_removal = specs
+            .iter()
+            .any(|spec| mint_lib::mod_replacements::removal_for(spec).is_some());
+        let has_replacement =
+            !is_dependency && specs.iter().any(|spec| spec.replacement_rule().is_some());
+        if has_removal || has_replacement {
             if app.resolve_state.resolve_mod_rid.is_some()
                 || app.resolve_state.pending_replacement_addition.is_some()
             {
@@ -54,6 +59,27 @@ impl ResolveMods {
         }
         Self::send_inner(app, ctx, specs, is_dependency, false);
     }
+    fn exclude_broken_mods(
+        app: &mut App,
+        mut specs: Vec<ModSpecification>,
+    ) -> Vec<ModSpecification> {
+        let mut rejected = Vec::new();
+        specs.retain(|spec| {
+            if let Some(rule) = mint_lib::mod_replacements::removal_for(spec) {
+                rejected.push(format!("{}: {}", rule.original_name, rule.description));
+                false
+            } else {
+                true
+            }
+        });
+        if !rejected.is_empty() {
+            let message = format!("Skipped broken mod(s): {}", rejected.join("; "));
+            tracing::warn!("{message}");
+            app.status_state.last_action = Some(LastAction::failure(message));
+        }
+        specs
+    }
+
     /// Bypass the prompt only after an explicit choice in its confirmation dialog.
     pub(in crate::gui) fn send_confirmed(
         app: &mut App,
@@ -61,7 +87,10 @@ impl ResolveMods {
         specs: Vec<ModSpecification>,
         is_dependency: bool,
     ) {
-        Self::send_inner(app, ctx, specs, is_dependency, false);
+        let specs = Self::exclude_broken_mods(app, specs);
+        if !specs.is_empty() {
+            Self::send_inner(app, ctx, specs, is_dependency, false);
+        }
     }
     pub fn send_bitfix(app: &mut App, ctx: &egui::Context, specs: Vec<ModSpecification>) {
         if !app.state.config.bitfix_enabled {
@@ -277,6 +306,12 @@ impl ResolveMods {
                     let mut explicit_inserted = 0;
                     let mut dependencies_inserted = 0;
                     for (resolved_spec, info, auto_dependency) in ordered_mods {
+                        if mint_lib::mod_replacements::removal_for(&resolved_spec).is_some()
+                            || mint_lib::mod_replacements::removal_for(&info.spec).is_some()
+                        {
+                            tracing::warn!("Skipping broken mod {}", info.name);
+                            continue;
+                        }
                         let is_dep = self.is_dependency || auto_dependency;
                         let add = if is_dep {
                             // if mod is a dependency then check if there is a disabled

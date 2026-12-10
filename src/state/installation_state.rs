@@ -137,6 +137,7 @@ impl Fingerprint {
         let entries = entries
             .iter()
             .filter(|entry| config.bitfix_enabled || !crate::bitfix::is_patch_spec(&entry.spec))
+            .filter(|entry| mint_lib::mod_replacements::removal_for(&entry.spec).is_none())
             .map(|entry| {
                 let local = !entry.spec.url.contains("://");
                 Some(Entry {

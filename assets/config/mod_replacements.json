@@ -1,5 +1,12 @@
 {
   "enabled": true,
+  "removals": [
+    {
+      "original": "https://mod.io/g/drg/m/ammo-percentage-indicator-e",
+      "original_name": "Ammo Percentage Indicator E",
+      "description": "This mod is currently broken and will not be installed."
+    }
+  ],
   "replacements": [
     {
       "enabled": true,

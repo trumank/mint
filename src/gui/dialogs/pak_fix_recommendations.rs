@@ -124,9 +124,7 @@ fn scan_local_fixes(
         let Ok(metadata) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if !metadata.is_file()
-            || !rules.iter().any(|rule| rule.blob.size == metadata.len())
-        {
+        if !metadata.is_file() || !rules.iter().any(|rule| rule.blob.size == metadata.len()) {
             continue;
         }
         let Ok((oid, size)) = git_blob(&path) else {
@@ -574,8 +572,7 @@ fn stage_fix(
     if rule.blob.size == 0 || rule.blob.size > MAX_FIX_BYTES {
         return Err("Invalid pinned PAK fix size.".into());
     }
-    let local = scan_local_fixes(Some(&folder), std::slice::from_ref(rule))?
-        .remove(&rule.blob.oid);
+    let local = scan_local_fixes(Some(&folder), std::slice::from_ref(rule))?.remove(&rule.blob.oid);
     if local_only && local.is_none() {
         return Err("The verified local PAK is no longer available. Recheck files.".into());
     }
@@ -1218,8 +1215,8 @@ mod tests {
     fn local_only_action_never_downloads_a_missing_file() {
         let dir = tempfile::tempdir().unwrap();
         let (_, item) = recommendation(None, "Combined Presets Fix");
-        let error = stage_fix(dir.path(), item.rule, &DownloadProgress::default(), true)
-            .unwrap_err();
+        let error =
+            stage_fix(dir.path(), item.rule, &DownloadProgress::default(), true).unwrap_err();
         assert!(error.contains("verified local PAK is no longer available"));
     }
 

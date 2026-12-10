@@ -61,7 +61,12 @@
 
                     // Display one error icon even when both conditions apply. Keep the distinction
                     // in the tooltip and leave duplicate/dependency warnings unchanged.
-                    if unavailable || problematic {
+                    if let Some(rule) = mint_lib::mod_replacements::removal_for(&mc.spec) {
+                        icon_buttons::mod_error_badge(ui).on_hover_text(format!(
+                            "{} will be skipped during installation. {}",
+                            rule.original_name, rule.description
+                        ));
+                    } else if unavailable || problematic {
                         let message = match (unavailable, problematic) {
                             (true, true) => "Unavailable on mod.io (cached data and files preserved). This mod was also flagged as problematic.",
                             (true, false) => "Unavailable on mod.io. Cached metadata and downloaded mod files were preserved; other mod updates can continue.",

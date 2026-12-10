@@ -59,7 +59,11 @@ impl App {
         let locations = unavailable_mods::install_blockers(
             data,
             &data.active_profile,
-            |spec| store.is_modio_unavailable(spec) && !store.has_cached_modio_download(spec),
+            |spec| {
+                mint_lib::mod_replacements::removal_for(spec).is_none()
+                    && store.is_modio_unavailable(spec)
+                    && !store.has_cached_modio_download(spec)
+            },
             |spec| {
                 store
                     .get_mod_info(spec)
