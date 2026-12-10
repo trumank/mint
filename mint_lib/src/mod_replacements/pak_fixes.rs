@@ -351,6 +351,17 @@ mod tests {
     }
 
     #[test]
+    fn cd2_update_18_distribution_filename_matches_only_frozen_fix() {
+        let archive = spec("/mods/custom-difficulty2-update-18.zip");
+        let pak = spec("/mods/custom-difficulty2-update-18_P.pak");
+        for source in [archive, pak] {
+            assert!(rule("CD2 Frozen Fix").matches(&source, None, None, None));
+            assert!(!rule("CD2 Veteran Fix").matches(&source, None, None, None));
+            assert!(!rule("CD2 Fast JSON").matches(&source, None, None, None));
+        }
+    }
+
+    #[test]
     fn fast_json_fixes_require_the_documented_original_versions() {
         let cd2 = rule("CD2 Fast JSON");
         assert_eq!(cd2.action, PakFixAction::PatchAbove);
